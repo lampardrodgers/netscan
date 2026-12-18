@@ -1,0 +1,5 @@
+node_modules/
+agent/NetScanAgent.app/
+.DS_Store
+.claude/
+

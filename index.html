@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#0b0b0d">
+<title>NetScan · WiFi 环境扫描</title>
+<link rel="stylesheet" href="./src/styles.css">
+<script type="importmap">
+{
+  "imports": {
+    "three": "./node_modules/three/build/three.module.js",
+    "three/addons/": "./node_modules/three/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body class="mode-strength">
+
+<div id="stage">
+  <canvas id="gl" aria-label="WiFi 环境三维视图"></canvas>
+  <div id="labels" aria-hidden="true"></div>
+  <div id="vignette" aria-hidden="true"></div>
+</div>
+
+<header id="top">
+  <div class="brand"><span class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M3.5 9.5a12.5 12.5 0 0 1 17 0"/><path d="M6.8 13a8 8 0 0 1 10.4 0"/><circle cx="12" cy="17.2" r="1.5" fill="#fff" stroke="none"/></svg></span>NetScan<em>WiFi 环境扫描</em></div>
+  <div class="status"><i class="dot" id="statusDot"></i><span id="statusText">正在扫描</span> · <b id="apCount">0</b> 个网络<span class="sim" id="simBadge" hidden>模拟数据</span></div>
+</header>
+
+<!-- 一句话结论：先说结果，再说怎么办 -->
+<section id="verdict" aria-live="polite">
+  <div class="v-card">
+    <div class="v-head">
+      <div class="v-ring"><svg viewBox="0 0 80 80" aria-hidden="true"><circle cx="40" cy="40" r="34" class="ring-bg"/><circle cx="40" cy="40" r="34" class="ring-fg" id="vArc"/></svg><em id="vScore">--</em></div>
+      <i class="v-icon" id="vIcon"></i>
+      <div class="v-main"><b id="vTitle">正在分析…</b><span id="vText"></span></div>
+    </div>
+    <div class="v-grid">
+      <div><span>信号</span><b id="vRssi">--</b><i>dBm</i></div>
+      <div><span>信噪比</span><b id="vSnr">--</b><i>dB</i></div>
+      <div><span>速率</span><b id="vRate">--</b><i>Mbps</i></div>
+      <div><span>噪声</span><b id="vNoise">--</b><i>dBm</i></div>
+    </div>
+  </div>
+  <button id="authHint" hidden>网络名称被系统隐藏 · 点这里授权显示</button>
+</section>
+
+<aside id="left" class="panel">
+  <h3>当前连接</h3>
+  <div class="conn">
+    <div class="ringbox">
+      <svg viewBox="0 0 80 80" aria-hidden="true">
+        <circle cx="40" cy="40" r="34" class="ring-bg"/>
+        <circle cx="40" cy="40" r="34" class="ring-fg" id="scoreArc"/>
+      </svg>
+      <div class="score"><b id="score">--</b><span>健康分</span></div>
+    </div>
+    <div class="who">
+      <div class="ssid" id="cSsid">--</div>
+      <div class="sub" id="cSub">--</div>
+    </div>
+  </div>
+  <div class="stats">
+    <div><span>信号强度</span><b id="cRssi">--</b><i>dBm</i></div>
+    <div><span>信噪比</span><b id="cSnr">--</b><i>dB</i></div>
+    <div><span>协商速率</span><b id="cRate">--</b><i>Mbps</i></div>
+    <div><span>环境噪声</span><b id="cNoise">--</b><i>dBm</i></div>
+  </div>
+  <canvas id="spark" width="440" height="84" aria-label="最近 30 秒信号强度"></canvas>
+</aside>
+
+<aside id="right" class="panel">
+  <h3>和你抢信道的网络</h3>
+  <ol id="intList"></ol>
+  <h3 id="blkTitle">信道拥挤度</h3>
+  <div id="blocks"></div>
+  <p id="advice" class="advice"></p>
+</aside>
+
+<section id="detail" class="panel" hidden>
+  <button id="detailClose" aria-label="关闭详情">×</button>
+  <div class="d-head"><i id="dDot"></i><div><div class="ssid" id="dSsid"></div><div class="sub" id="dRole"></div></div></div>
+  <div class="d-big"><b id="dRssi"></b><i id="dWord"></i><div class="bar"><span id="dBar"></span></div></div>
+  <dl id="dList"></dl>
+</section>
+
+<section id="practical">
+  <div class="tiles" id="tiles"></div>
+  <div class="tablewrap">
+    <table>
+      <thead><tr>
+        <th data-k="ssid">网络</th><th data-k="band">频段</th><th data-k="ch">信道</th><th data-k="w">带宽</th>
+        <th data-k="rssi" class="sorted">强度</th><th data-k="sta" title="路由器自己广播的数字，不是每台都有">接入设备</th><th data-k="gen">协议</th><th data-k="sec">加密</th><th data-k="role">关系</th>
+      </tr></thead>
+      <tbody id="tbody"></tbody>
+    </table>
+  </div>
+</section>
+
+<div id="legend">
+  <div class="keys">
+    <span><i style="background:#64d2ff"></i>我的网络</span>
+    <span><i style="background:#ff453a"></i>抢信道的</span>
+    <span><i style="background:#bf5af2"></i>2.4G</span>
+    <span><i style="background:#409cff"></i>5G</span>
+    <span id="key6"><i style="background:#30d158"></i>6G</span>
+  </div>
+  <div class="hint" id="hint"></div>
+</div>
+
+<nav id="dock">
+  <div class="seg" id="modes">
+    <button data-mode="strength" class="on">强度</button>
+    <button data-mode="crowd">拥堵</button>
+    <button data-mode="radar">星图</button>
+    <button data-mode="spectrum">频谱</button>
+    <button data-mode="list">列表</button>
+  </div>
+  <div class="seg" id="filters">
+    <button data-band="all" class="on">全部</button>
+    <button data-band="2.4">2.4G</button>
+    <button data-band="5">5G</button>
+    <button data-band="6">6G</button>
+    <button id="onlyInt" class="toggle">只看抢信道</button>
+    <button id="rowsBtn" class="toggle" title="把各频段前后排成两排">双排</button>
+    <button id="lblBtn" class="toggle" title="切换网络名称标签：自动 / 只显示我的 / 全部隐藏（隐藏的点一下网络就显示）">标签·自动</button>
+  </div>
+</nav>
+
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>
