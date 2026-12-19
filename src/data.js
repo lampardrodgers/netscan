@@ -82,6 +82,7 @@ const FULL6 = ['US', 'CA', 'KR', 'BR']; // 其余开放 6 GHz 的地区大多只
 
 // 我所在频段里，按我当前带宽划分的可选信道组及其拥挤度
 export function blocks(src) {
+  if (src.blocks) return src.blocks; // macOS App 里已经算好了
   const { aps, me, country } = src;
   if (!me) return [];
   let cands = [];

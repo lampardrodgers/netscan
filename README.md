@@ -2,7 +2,12 @@
 
 **3D 可视化的 WiFi 环境扫描工具**——看清周围有哪些网络、谁在抢你的信道、该换到哪个信道。
 
-基于原生 Three.js + Node.js 本地服务 + macOS CoreWLAN 扫描代理，无构建步骤，开箱即用。
+有两种用法：
+
+- **macOS App**（`macos/`）：SwiftUI 原生界面 + 内嵌三维画面，扫描、授权都在 App 内完成，不需要 Node 服务。
+- **网页版**：Node.js 本地服务 + macOS 扫描代理，同一局域网里的手机、平板也能打开看。
+
+两者共用同一套三维画面（`src/`），信道与干扰算法规则一致。
 
 ## 核心功能
 
@@ -28,7 +33,33 @@
 - **实时扫描**：macOS 13.0+，且已安装 Xcode Command Line Tools（提供 `swiftc` 与 `codesign`）
 - **演示模式**：任意操作系统均可运行
 
-## 快速开始
+## macOS App
+
+需要 macOS 14 或更高版本，编译需要 Xcode 16 或更高版本。
+
+```bash
+# 安装 three.js（打包时会复制进 App）
+npm install
+
+# 用 Xcode 打开，选 NetScan 直接运行
+open macos/NetScan.xcodeproj
+```
+
+也可以在命令行编译和测试：
+
+```bash
+cd macos
+xcodebuild -project NetScan.xcodeproj -scheme NetScan -configuration Release -derivedDataPath build build
+xcodebuild -project NetScan.xcodeproj -scheme NetScan -derivedDataPath build test
+```
+
+- 整窗毛玻璃，三维画面铺满窗口，面板浮在上面。点任意网络，详情从底部弹出；点关闭按钮、点别的地方或按 `Esc` 都能关掉。
+- 首次启动会请求定位权限，允许后才能显示网络名称。
+- 默认使用本地临时签名，每次改代码重编后要重新授权；在 `macos/Config/` 新建 `Signing.local.xcconfig` 写上自己的证书即可一直保留授权，写法见 `Signing.xcconfig`。
+- 快捷键：`⌘1`–`⌘5` 切换视图，`⌘0` 重置视角，`⌘R` 立即扫描，`⌃⌘S` 显示或隐藏侧边栏；“显示”菜单里可以切到演示数据。
+- 改了 `src/data.js` 的算法，要同步改 `macos/Core/Analysis.swift`，再运行 `node macos/scripts/make-fixtures.mjs` 更新对照数据并跑测试。
+
+## 网页版快速开始
 
 ```bash
 # 1. 安装依赖
@@ -83,6 +114,11 @@ PORT=9000 HOST=127.0.0.1 npm start
 ```text
 netscan/
 ├── index.html          # 前端入口页面
+├── macos/              # macOS App
+│   ├── Core/           # 信道算法、结果合并、信标解析（不依赖界面，可单独测试）
+│   ├── App/            # 扫描引擎、SwiftUI 界面、三维画面容器
+│   ├── Tests/          # 单元测试与网页版算法的对照数据
+│   └── Config/         # 签名、权限声明
 ├── server.js           # Node.js 本地服务与 /api/scan、/api/authorize 接口
 ├── agent/
 │   ├── scan.swift      # macOS CoreWLAN + CoreLocation 扫描代理源码
@@ -90,7 +126,8 @@ netscan/
 └── src/
     ├── main.js         # Three.js 三维渲染与交互主逻辑
     ├── data.js         # 频段、信道拥挤度、干扰重叠与健康分算法
-    ├── source.js       # 数据源选择（实时扫描优先，自动回退模拟数据）
+    ├── source.js       # 数据源选择（App 内由 App 提供；网页版实时扫描优先，自动回退模拟数据）
+    ├── native.js       # 对接 macOS App 推送的数据
     ├── live.js         # 对接本地 /api/scan 实时数据
     ├── sim.js          # 模拟 WiFi 环境数据生成器
     └── styles.css      # 界面样式

@@ -4,8 +4,10 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { BANDS, norm, quality, blocks, gain, verdict, overlapFrac, ONLY_BLOCK } from './data.js';
 import { createSource } from './source.js';
+import { isNative, post } from './native.js';
 
 const T = 40; // 频谱历史切片数
 const STEP = 0.25; // 采样间隔（秒）
@@ -20,6 +22,7 @@ const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const ADD = THREE.AdditiveBlending;
 const rad = THREE.MathUtils.degToRad;
 
+if (isNative) document.body.classList.add('embed'); // 在 macOS App 里只留三维画面，面板由 App 的原生界面提供
 const src = await createSource(T); // 实时扫描优先，不可用时是模拟数据
 const SPAN = Math.round(T * STEP * (src.histEvery || 1)); // 频谱历史覆盖多少秒
 
@@ -69,10 +72,10 @@ const zOf = (i) => ZB + ((ZF - ZB) * i) / (T - 1);
 
 // ---------- 渲染基础 ----------
 const stage = $('#stage'), canvas = $('#gl'), labelsEl = $('#labels');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: isNative, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x0b0b0d);
+scene.background = isNative ? null : new THREE.Color(0x0b0b0d); // App 里底下是窗口的毛玻璃，画面要透得过去
 scene.fog = new THREE.FogExp2(0x0b0b0d, 0.011);
 const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 500);
 camera.position.set(0, 60, 90);
@@ -91,6 +94,26 @@ composer.addPass(new RenderPass(scene, camera));
 const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.42, 0.5, 0.3);
 composer.addPass(bloom);
 composer.addPass(new OutputPass());
+// 后期处理会丢掉透明度。按亮度补回来：暗处透出毛玻璃，发光的部分照样叠在上面（预乘 alpha，颜色值不超过 alpha）
+if (isNative) composer.addPass(new ShaderPass({
+  uniforms: { tDiffuse: { value: null } },
+  vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+  fragmentShader: `uniform sampler2D tDiffuse; varying vec2 vUv;
+    void main() {
+      vec3 c = texture2D(tDiffuse, vUv).rgb;
+      float m = max(c.r, max(c.g, c.b));
+      gl_FragColor = vec4(c, clamp(m * 1.7, m, 1.0));
+    }`,
+}));
+
+// App 的侧栏、工具栏、底部卡片浮在画面上：镜头只往没被挡住的那块里取景
+const inset = { l: 0, t: 0, b: 0 }, insetNow = { l: 0, t: 0, b: 0 }, SIDES = ['l', 't', 'b'];
+const freeAspect = () => Math.max(200, stage.clientWidth - inset.l) / freeH();
+const freeH = () => Math.max(160, stageHeight() - inset.t - inset.b);
+function applyInset() {
+  const w = stage.clientWidth, h = stageHeight();
+  if (isNative) camera.setViewOffset(w, h, -insetNow.l / 2, (insetNow.b - insetNow.t) / 2, w, h);
+}
 
 // ---------- 贴图与小工具 ----------
 function glowTexture() {
@@ -172,7 +195,7 @@ function makeBands(view) {
 function layoutBands() {
   const solo = state.band !== 'all' && SHOWN.includes(state.band);
   layoutName = solo ? 'solo' : state.rows === 2 && state.mode !== 'list' ? 'rows2' : 'wide';
-  const portrait = camera.aspect < 0.8;
+  const portrait = freeAspect() < 0.8;
   for (const view of [lanes, spectrum]) {
     view.ys = layoutName !== 'wide' ? 1 : portrait ? view.ysP : view.ysW || 1; // 竖屏单排时横向挤，把高度拉开一些
     SHOWN.forEach((band, i) => {
@@ -279,7 +302,7 @@ towers.update = (dt) => {
     towers.order = src.aps.filter((a) => a.t && vis(a)).sort((p, q) => q.sm - p.sm);
   }
   const list = towers.order.filter((a) => a.t && vis(a));
-  const portrait = camera.aspect < 0.8; // 竖屏时排得更紧，柱子才能放大
+  const portrait = freeAspect() < 0.8; // 竖屏时排得更紧，柱子才能放大
   const gap = Math.max(0.7, Math.min(portrait ? 1.7 : 2.3, (portrait ? 13 : TSPAN) / Math.max(1, list.length)));
   for (const z of towers.zones) z.pos.x = -(list.length * gap) / 2 - (portrait ? 0.9 : 1.5);
   const tw = Math.min(0.78, gap * 0.62); // 网络多的时候柱子变细
@@ -819,7 +842,7 @@ src.on.change = (a) => { // 关系或信道变了：重建它的模型（颜色�
   if (!a.lbl) return addAp(a);
   for (const v of Object.values(VIEWS)) { v.remove(a); v.add(a); }
   styleLabel(a);
-  if (state.sel === a) fillDetail(a);
+  if (state.sel === a && !isNative) fillDetail(a);
 };
 src.aps.forEach(addAp);
 
@@ -837,15 +860,17 @@ const PRESET = {
     solo: { dir: [-0.3, 0.42, 1], tgt: [0, 2.6, -2], w: 21, h: 13 } },
   list: { dir: [0, 0.2, 1], tgt: [0, 2.9, -1.5], w: 41, h: 10.5, fov: 16, solo: { w: 24 } },
 };
+const EMBED_ZOOM = { strength: 0.76, crowd: 1.02, radar: 0.76, spectrum: 0.97 }; // App 里两侧没有面板压着，可以离得更近
 const BANDED = { crowd: 1, spectrum: 1, list: 1 }; // 这几个模式的取景跟着频段布局走
 function fit(name) {
-  const portrait = camera.aspect < 0.8;
+  const portrait = freeAspect() < 0.8;
   const variant = BANDED[name] && layoutName !== 'wide' ? layoutName : portrait ? 'narrow' : null;
   const p = { ...PRESET[name], ...(variant ? PRESET[name][variant] : null) };
   const tan = Math.tan(rad(p.fov / 2));
-  const dist = Math.max(p.w / camera.aspect, p.h) / (2 * tan);
+  const dist = (Math.max(p.w / freeAspect(), p.h) / (2 * tan)) * (stageHeight() / freeH()) * (isNative ? EMBED_ZOOM[name] : 1);
   const tgt = new THREE.Vector3(...p.tgt);
   if (innerWidth <= 860 && name !== 'list') tgt.y += dist * tan * 0.08; // 手机上顶部有一张状态卡，把场景稍微下移
+  if (isNative && name === 'radar') tgt.y -= dist * tan * 0.12; // 星图上移一点，给 App 底部的图例让位
   return { pos: tgt.clone().addScaledVector(new THREE.Vector3(...p.dir).normalize(), dist), tgt, fov: p.fov };
 }
 let tween = null, resizeTimer = 0;
@@ -876,19 +901,26 @@ function resize() {
   renderer.setSize(w, h, false);
   composer.setSize(w, h);
   camera.aspect = w / h;
+  applyInset();
   camera.updateProjectionMatrix();
   layoutBands();
   for (const an of anchors) if (an.texts) an.el.textContent = an.texts[w < 700 ? 1 : 0];
 }
-addEventListener('resize', () => { resize(); if (!tween) flyTo(fit(state.mode), 0.4); });
+addEventListener('resize', () => {
+  resize();
+  if (!tween) return flyTo(fit(state.mode), 0.4);
+  const to = fit(state.mode); // 镜头正在移动时尺寸变了（比如 App 的详情面板滑出来），改成飞向新尺寸的取景
+  Object.assign(tween, { p1: to.pos, t1: to.tgt, f1: to.fov });
+});
 
 // ---------- 选中与拾取 ----------
-function select(a) {
+function select(a, fromApp) {
   state.sel = a;
   document.body.classList.toggle('has-sel', !!a);
-  $('#detail').hidden = !a;
+  $('#detail').hidden = !a || isNative;
   controls.autoRotate = state.mode === 'radar' && !reduceMotion && !a;
   for (const x of src.aps) x.lbl?.classList.toggle('sel', x === a);
+  if (isNative) { if (!fromApp) post({ type: 'select', id: a ? a.id : null }); return; } // App 让选的就不再回报，免得连点时旧的盖掉新的
   if (a) fillDetail(a);
   if (state.mode === 'list') renderPractical();
 }
@@ -1008,6 +1040,7 @@ $('#authHint').addEventListener('click', async () => {
 
 const spark = $('#spark'), sctx = spark.getContext('2d');
 function renderHud() {
+  if (isNative) return;
   const c = src.conn, me = src.me;
   $('#apCount').textContent = src.aps.filter(vis).length;
   $('#simBadge').hidden = src.live;
@@ -1175,7 +1208,7 @@ function updateLabels() {
     const force = a.pri >= 900;
     const named = force || ((view.names ? view.names(a) : true) && full < (narrow ? 4 : 12));
     const fw = a.lblW + (view.labelText ? 30 : 0);
-    const fx = Math.max(6, Math.min(w - fw - 6, a.sx - fw / 2)), fy = a.sy - 30; // 贴边的往里收，不让它出屏
+    const fx = Math.max(insetNow.l + 6, Math.min(w - fw - 6, a.sx - fw / 2)), fy = a.sy - 30; // 贴边的往里收，不让它出屏
     let mode = null;
     if (named && (force || !hit(fx, fy, fw, 24))) mode = 'full';
     else if (view.mini !== false && !hit(a.sx - 20, a.sy - 25, 40, 19)) mode = 'mini';
@@ -1196,7 +1229,9 @@ const BLOOM = { strength: 0.26, crowd: 0.12, radar: 1.1, spectrum: 0.42, list: 0
 const BLOOM_R = { radar: 0.75 }; // 星图的光晕铺得更开
 let simAcc = 0, hudAcc = 0, tblAcc = 0;
 
+let paused = false; // App 切到原生列表时停掉渲染，省电
 function frame() {
+  if (paused) return;
   const dt = Math.min(clock.getDelta(), 0.05);
   time += dt;
   simAcc += dt;
@@ -1210,7 +1245,12 @@ function frame() {
     controls.target.lerpVectors(tween.t0, tween.t1, e);
     camera.fov = tween.f0 + (tween.f1 - tween.f0) * e;
     camera.updateProjectionMatrix();
-    if (tween.t >= 1) { tween = null; controls.enabled = true; }
+    if (tween.t >= 1) { tween = null; controls.enabled = true; if (isNative) post({ type: 'settled' }); }
+  }
+
+  if (isNative && SIDES.some((k) => Math.abs(inset[k] - insetNow[k]) > 0.5)) {
+    for (const k of SIDES) insetNow[k] += (inset[k] - insetNow[k]) * Math.min(1, dt * 9);
+    applyInset();
   }
 
   const active = viewOf();
@@ -1251,3 +1291,22 @@ setMode(MODES[keep.mode] ? keep.mode : 'strength', reduceMotion ? 0.01 : 2.2);
 if (keep.mode) { try { sessionStorage.setItem('netscan.keep', JSON.stringify({ has6: HAS6, wide5: WIDE5 })); } catch { /* 无所谓 */ } } // 视图只恢复这一次
 requestAnimationFrame(frame);
 window.__netscan = { state, src, setMode, select, views: VIEWS };
+
+// ---------- 给 macOS App 调用的接口 ----------
+if (isNative) {
+  window.netscanView.set = (o) => {
+    const relayout = o.band !== state.band || o.rows !== state.rows;
+    const moved = SIDES.some((k) => o.inset[k] !== inset[k]);
+    Object.assign(inset, o.inset);
+    Object.assign(state, { band: o.band, rows: o.rows, onlyInt: o.onlyInt, labels: o.labels });
+    const a = src.aps.find((x) => x.id === o.sel) || null;
+    if (a !== state.sel) select(a, true);
+    if (o.mode && o.mode !== state.mode) setMode(o.mode);
+    else if (relayout || moved) { layoutBands(); if (moved || BANDED[state.mode]) flyTo(fit(state.mode), 0.5); }
+    towers.resort = 0;
+    lanes.acc = 1;
+    if (paused && !o.paused) { paused = false; clock.getDelta(); resize(); requestAnimationFrame(frame); } else paused = o.paused;
+  };
+  window.netscanView.resetCamera = () => flyTo(fit(state.mode), 0.5);
+  post({ type: 'loaded' });
+}

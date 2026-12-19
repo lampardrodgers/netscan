@@ -240,3 +240,9 @@ body.mode-crowd #rowsBtn, body.mode-spectrum #rowsBtn { display: block; }
 [hidden] { display: none !important; }
 .who .ssid { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .who { min-width: 0; }
+
+/* 嵌在 macOS App 里：只留三维画面 */
+.embed #top, .embed #verdict, .embed .panel, .embed #practical, .embed #legend, .embed #dock { display: none !important; }
+.embed #vignette { display: none; }
+html:has(> .embed), body.embed { background: transparent; } /* 底下是 App 窗口的毛玻璃 */
+.embed { user-select: none; -webkit-user-select: none; cursor: default; }

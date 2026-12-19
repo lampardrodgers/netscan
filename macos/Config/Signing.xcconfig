@@ -1,0 +1,7 @@
+// 默认用本地临时签名，谁拿到代码都能直接编译；但每次改代码重编后，macOS 会要求重新授权定位。
+// 想让授权一直有效：在同目录新建 Signing.local.xcconfig（不会提交），写上自己的证书，例如
+//   CODE_SIGN_IDENTITY = Apple Development
+//   DEVELOPMENT_TEAM = XXXXXXXXXX
+CODE_SIGN_STYLE = Manual
+CODE_SIGN_IDENTITY = -
+#include? "Signing.local.xcconfig"

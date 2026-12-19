@@ -3,3 +3,7 @@ agent/NetScanAgent.app/
 .DS_Store
 .claude/
 
+
+macos/build/
+xcuserdata/
+Signing.local.xcconfig

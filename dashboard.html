@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>NetScan · 总览</title>
+<link rel="stylesheet" href="/src/dash.css">
+</head>
+<body>
+<div class="ambient" aria-hidden="true"></div>
+
+<header class="top">
+  <div class="brand">
+    <span class="logo"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round"><path d="M4.5 10.5a11 11 0 0 1 15 0M7.5 13.8a6.6 6.6 0 0 1 9 0"/><circle cx="12" cy="17.6" r="1.2" fill="#fff" stroke="none"/></svg></span>
+    <b>NetScan</b><span class="sub">总览</span>
+  </div>
+  <nav class="seg"><a href="/">3D 视图</a><a class="on" href="/dashboard.html">总览</a></nav>
+  <div class="status"><i class="dot" id="statusDot"></i><span id="statusText">正在扫描</span><span class="badge" id="simBadge" hidden>模拟数据</span></div>
+</header>
+
+<main class="grid">
+  <div class="col left">
+  <!-- 当前连接 -->
+  <article class="card a-conn">
+    <div class="conn-head">
+      <div class="ring"><svg viewBox="0 0 80 80" aria-hidden="true"><circle cx="40" cy="40" r="34" class="ring-bg"/><circle cx="40" cy="40" r="34" class="ring-fg" id="arc"/></svg><em id="score">--</em></div>
+      <div class="conn-name"><b id="ssid">—</b><span id="sub"></span></div>
+    </div>
+    <p class="verdict"><b id="vTitle">正在分析…</b><span id="vText"></span></p>
+    <div class="tiles four">
+      <div><span>信号</span><b id="tRssi">--</b><i>dBm</i></div>
+      <div><span>信噪比</span><b id="tSnr">--</b><i>dB</i></div>
+      <div><span>速率</span><b id="tRate">--</b><i>Mbps</i></div>
+      <div><span>噪声</span><b id="tNoise">--</b><i>dBm</i></div>
+    </div>
+  </article>
+
+  <!-- 信噪比趋势 -->
+  <article class="card a-snr">
+    <header><h3>信噪比</h3><span class="note">最近 2 分钟</span></header>
+    <div class="hero"><b id="snrNow">--</b><i>dB</i><span class="delta" id="snrDelta"></span></div>
+    <div class="chart" id="snrChart" data-chart="snr"></div>
+  </article>
+
+  <!-- 链路质量 -->
+  <article class="card a-link">
+    <header><h3>链路质量</h3><span class="note" id="linkNote">到路由器</span></header>
+    <div class="tiles three">
+      <div><span>延迟</span><b id="lMs">--</b><i>ms</i></div>
+      <div><span>抖动</span><b id="lJit">--</b><i>ms</i></div>
+      <div><span>丢包</span><b id="lLoss">--</b><i>%</i></div>
+    </div>
+    <div class="chart" id="linkChart" data-chart="link"></div>
+  </article>
+
+  </div>
+
+  <!-- 信号地图：走动采点 -->
+  <article class="card a-map">
+    <header>
+      <h3>信号地图</h3><span class="badge" id="demoBadge" hidden>示例数据</span>
+      <div class="seg small" id="layerSeg"><button data-layer="sig" class="on">信号</button><button data-layer="snr">信噪比</button><button data-layer="intf">干扰</button></div>
+      <div class="seg small" id="viewSeg"><button data-view="tilt" class="on">立体</button><button data-view="flat">俯视</button></div>
+    </header>
+    <div class="mapwrap tilt" id="mapwrap">
+      <div class="plane" id="plane">
+        <img id="planImg" alt="" hidden>
+        <canvas id="heat" width="96" height="64"></canvas>
+        <div id="pins"></div>
+      </div>
+      <div class="empty" id="mapEmpty"><b>还没有采样点</b><span>拿着电脑走到一个位置，在图上点一下你站的地方，就会记下那里的读数。点几个位置之后会连成热力图。</span></div>
+    </div>
+    <footer>
+      <div class="legend"><span id="lgLo"></span><i id="lgBar"></i><span id="lgHi"></span></div>
+      <span class="note" id="mapNote"></span>
+      <div class="tools">
+        <label class="btn">导入户型图<input type="file" id="planFile" accept="image/*" hidden></label>
+        <button class="btn" id="undoBtn">撤销</button>
+        <button class="btn" id="clearBtn">清空</button>
+        <button class="btn" id="demoBtn">看示例</button>
+      </div>
+    </footer>
+  </article>
+
+  <div class="col right">
+  <!-- 各信道有多挤 -->
+  <article class="card a-bars">
+    <header><h3>各信道有多挤</h3><div class="seg small" id="bandSeg"></div></header>
+    <div class="chart" id="bars" data-chart="bars"></div>
+    <div class="keys" id="barKeys"></div>
+  </article>
+
+  <!-- 信道重叠 -->
+  <article class="card a-humps">
+    <header><h3>信道重叠</h3><span class="note">宽度是带宽，高度是强度</span></header>
+    <div class="chart" id="humps" data-chart="humps"></div>
+  </article>
+
+  <!-- 抢信道的网络 -->
+  <article class="card a-ints">
+    <header><h3>和你抢信道的网络</h3></header>
+    <div id="ints"></div>
+  </article>
+  </div>
+</main>
+
+<div id="tip" hidden></div>
+<script type="module" src="/src/dash.js"></script>
+</body>
+</html>

@@ -4,7 +4,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const { spawn } = require('node:child_process');
+const { spawn, execFile } = require('node:child_process');
 
 const ROOT = __dirname;
 const PORT = Number(process.env.PORT) || 8211;
@@ -14,7 +14,7 @@ const SCAN_INTERVAL = '8';
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png' };
 // 只对外提供前端需要的文件
-const ALLOWED = [/^\/index\.html$/, /^\/src\/[\w.-]+\.(js|css)$/, /^\/node_modules\/three\/(build|examples\/jsm)\/[\w./-]+\.js$/];
+const ALLOWED = [/^\/index\.html$/, /^\/dashboard\.html$/, /^\/src\/[\w.-]+\.(js|css)$/, /^\/node_modules\/three\/(build|examples\/jsm)\/[\w./-]+\.js$/];
 
 const state = { available: false, error: null, iface: null, networks: [], scanAt: 0, ifaceAt: 0 };
 const APP = path.join(ROOT, 'agent', 'NetScanAgent.app');
@@ -84,6 +84,32 @@ const cleanup = () => { try { fs.rmSync(OUT, { recursive: true, force: true }); 
 process.on('exit', cleanup);
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => process.exit(0));
 
+// ---------- 链路质量（总览页用）：每秒 ping 一次默认网关，记下延迟和丢包 ----------
+// 只在有页面来取 /api/link 时才跑，没人看就停。
+const link = { gateway: null, gatewayAt: 0, samples: [], wantUntil: 0, busy: false };
+setInterval(() => {
+  const now = Date.now();
+  if (process.platform !== 'darwin' || now > link.wantUntil || link.busy) return;
+  if (!link.gateway || now - link.gatewayAt > 30000) { // 换了网络，网关也会变
+    link.busy = true;
+    // 开着 VPN 时默认路由指向隧道，所以不能只看“默认网关”：在路由表里找走物理网卡（en*）的那条默认路由
+    return execFile('/usr/sbin/netstat', ['-rn', '-f', 'inet'], { timeout: 3000 }, (err, out) => {
+      link.busy = false;
+      link.gatewayAt = Date.now();
+      const hops = String(out || '').split('\n').map((l) => l.trim().split(/\s+/))
+        .filter((c) => c[0] === 'default' && /^\d+\.\d+\.\d+\.\d+$/.test(c[1]) && /^en\d+$/.test(c[c.length - 1]));
+      link.gateway = err || !hops.length ? null : hops[0][1];
+    });
+  }
+  link.busy = true;
+  execFile('/sbin/ping', ['-n', '-c', '1', '-W', '1000', link.gateway], { timeout: 2500 }, (err, out) => {
+    link.busy = false;
+    const m = /time[=<]([\d.]+)\s*ms/.exec(out || '');
+    link.samples.push({ t: now, ms: m ? Number(m[1]) : null }); // null = 这一次没回来
+    if (link.samples.length > 120) link.samples.shift();
+  });
+}, 1000);
+
 const server = http.createServer((req, res) => {
   let url, p;
   try { url = new URL(req.url, 'http://x'); p = decodeURIComponent(url.pathname); } catch { res.writeHead(400); return res.end('Bad request'); } // 畸形地址不能让服务崩掉
@@ -91,6 +117,11 @@ const server = http.createServer((req, res) => {
     const body = JSON.stringify({ ok: state.available && !!state.iface, error: state.error, now: Date.now(), ifaceAt: state.ifaceAt, scanAt: state.scanAt, iface: state.iface, networks: state.networks });
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     return res.end(body);
+  }
+  if (url.pathname === '/api/link') {
+    link.wantUntil = Date.now() + 5000;
+    res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    return res.end(JSON.stringify({ ok: process.platform === 'darwin', gateway: link.gateway, samples: link.samples }));
   }
   if (url.pathname === '/api/authorize' && req.method === 'POST') {
     // 只允许本机触发：打开代理 App，由系统弹出定位授权请求

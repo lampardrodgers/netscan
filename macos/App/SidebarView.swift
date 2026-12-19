@@ -1,0 +1,136 @@
+import Charts
+import SwiftUI
+
+struct SidebarView: View {
+  @Environment(ScanStore.self) private var store
+  @Environment(ViewOptions.self) private var options
+
+  var body: some View {
+    let s = store.state
+    ScrollView {
+      VStack(alignment: .leading, spacing: 22) {
+        section("当前连接") {
+          if let me = s.me { connection(me, s) } else { Text("这台 Mac 没有连上 WiFi").foregroundStyle(.secondary) }
+        }
+        section("和你抢信道的网络") {
+          if s.interfering.isEmpty {
+            Text(s.me == nil ? "—" : "没有，你的信道很干净").foregroundStyle(.secondary)
+          }
+          ForEach(s.interfering.prefix(5)) { n in
+            Button { options.selection = n.id } label: { row(n) }.buttonStyle(.plain)
+          }
+        }
+        if let me = s.me, !s.blocks.isEmpty {
+          section("\(me.band.name) 各信道有多挤") {
+            ForEach(s.blocks) { blockRow($0) }
+            if let advice = Analysis.advice(s.blocks, me: me) { Text(advice).font(.callout).foregroundStyle(.secondary).lineLimit(nil).fixedSize(horizontal: false, vertical: true).padding(.top, 2) }
+          }
+        }
+      }
+      .padding(18)
+      .frame(maxWidth: .infinity, alignment: .topLeading)
+    }
+    .contentShape(Rectangle())
+    .onTapGesture { options.selection = nil } // 点空白处关掉详情
+    .scrollIndicators(.never)
+    .scrollBounceBehavior(.basedOnSize)
+    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+    .glassCard(cornerRadius: 20)
+  }
+
+  private func section(_ title: String, @ViewBuilder content: () -> some View) -> some View {
+    VStack(alignment: .leading, spacing: 10) {
+      Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+      content()
+    }
+  }
+
+  @ViewBuilder private func connection(_ me: Network, _ s: WiFiState) -> some View {
+    let tint: Color = s.score >= 75 ? .green : s.score >= 50 ? .orange : .red
+    HStack(spacing: 12) {
+      Gauge(value: Double(s.score), in: 0...100) { Text("健康分") } currentValueLabel: { Text("\(s.score)") }
+        .gaugeStyle(.accessoryCircularCapacity)
+        .tint(tint)
+        .help("健康分：由信噪比和干扰算出，满分 100")
+      VStack(alignment: .leading, spacing: 3) {
+        Text(me.ssid).font(.headline).lineLimit(1).truncationMode(.middle)
+        Text("信道 \(me.ch) · \(me.width) MHz").font(.callout).foregroundStyle(.secondary)
+        Text([me.phy, me.sec].filter { !$0.isEmpty }.joined(separator: " · ")).font(.callout).foregroundStyle(.secondary)
+      }
+    }
+    .padding(.vertical, 2)
+    Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 8) {
+      GridRow { stat("信号强度", s.conn.rssi, "dBm"); stat("信噪比", s.conn.snr, "dB") }
+      GridRow { stat("协商速率", s.conn.rate, "Mbps"); stat("环境噪声", s.conn.noise, "dBm") }
+    }
+    SignalChart(samples: store.signal).frame(height: 64)
+  }
+
+  private func stat(_ title: String, _ value: Int, _ unit: String) -> some View {
+    VStack(alignment: .leading, spacing: 1) {
+      Text(title).font(.caption).foregroundStyle(.secondary)
+      HStack(alignment: .firstTextBaseline, spacing: 3) {
+        Text("\(value)").font(.system(.title3, design: .rounded).weight(.semibold)).monospacedDigit()
+        Text(unit).font(.caption).foregroundStyle(.secondary)
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+  }
+
+  private func row(_ n: Network) -> some View {
+    VStack(spacing: 4) {
+      HStack {
+        Text(n.ssid).lineLimit(1)
+        Spacer()
+        Text("\(n.quality.word) \(n.rssi)").foregroundStyle(.secondary).monospacedDigit()
+      }
+      .font(.callout)
+      ProgressView(value: Analysis.norm(n.rssi) * n.weight).tint(.interference)
+    }
+    .contentShape(Rectangle())
+    .help("条越长，对你的影响越大")
+  }
+
+  /// ProgressView 和 Gauge 的中性色会被系统混得比底槽还暗，看不出长短，所以这里自己画
+  private func loadBar(_ value: Double, _ color: Color) -> some View {
+    Capsule().fill(.quaternary).frame(height: 6).overlay {
+      GeometryReader { g in Capsule().fill(color).frame(width: g.size.width * min(1, max(0.03, value))) }
+    }
+    .accessibilityElement()
+    .accessibilityValue("\(Int((value * 100).rounded()))%")
+  }
+
+  private func blockRow(_ b: Analysis.Block) -> some View {
+    HStack(spacing: 8) {
+      Text(b.label).fontWeight(b.isCurrent ? .semibold : .regular).monospacedDigit().frame(width: 62, alignment: .leading)
+      loadBar(b.load, b.isCurrent ? .mine : b.isBest ? .green : Color(red: 0.72, green: 0.75, blue: 0.8))
+      Text(b.isCurrent ? "你在这" : b.isBest ? "推荐" : b.dfs ? "DFS" : "可用")
+        .font(.caption.weight(.medium))
+        .foregroundStyle(b.isCurrent ? Color.mine : b.isBest ? .green : .secondary)
+        .frame(width: 42, alignment: .trailing)
+    }
+    .font(.callout)
+  }
+}
+
+/// 最近 60 秒的信号。纵轴至少跨 20 dB：一两个 dB 的正常抖动看起来就该是平的
+private struct SignalChart: View {
+  let samples: [ScanStore.Sample]
+
+  var body: some View {
+    let values = samples.map(\.rssi), lo = values.min() ?? -60, hi = values.max() ?? -60
+    let pad = max(4, (20 - (hi - lo)) / 2), floor = lo - pad, top = hi + pad
+    let now = samples.last?.time ?? .now
+    Chart(samples) {
+      AreaMark(x: .value("时间", $0.time), yStart: .value("底", floor), yEnd: .value("信号", $0.rssi)).foregroundStyle(Color.mine.opacity(0.15))
+      LineMark(x: .value("时间", $0.time), y: .value("信号", $0.rssi)).foregroundStyle(Color.mine)
+    }
+    .chartXScale(domain: now.addingTimeInterval(-60)...now)
+    .chartYScale(domain: floor...top)
+    .chartXAxis(.hidden)
+    .chartYAxis {
+      AxisMarks(position: .trailing, values: [floor, top]) { AxisGridLine(); AxisValueLabel() }
+    }
+    .accessibilityLabel("最近 60 秒信号强度")
+  }
+}
