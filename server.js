@@ -19,7 +19,7 @@ const ALLOWED = [/^\/index\.html$/, /^\/src\/[\w.-]+\.(js|css)$/, /^\/node_modul
 const state = { available: false, error: null, iface: null, networks: [], scanAt: 0, ifaceAt: 0 };
 const APP = path.join(ROOT, 'agent', 'NetScanAgent.app');
 const OUT = path.join(os.tmpdir(), `netscan-${process.pid}`);
-let launchedAt = 0, lastAuth = null, errorAt = 0;
+let launchedAt = 0, lastAuth = null, errorAt = 0, agentPid = 0, beatAt = 0;
 
 // 代理必须经由系统（open）启动，定位授权才会算到它头上，CoreWLAN 才肯给出网络名。
 // 所以不能把它当子进程读标准输出，而是让它把结果写进临时目录，这里定时读取。
@@ -27,6 +27,10 @@ function launchAgent() {
   launchedAt = Date.now();
   spawn('open', ['-n', '-g', APP, '--args', '--scan', SCAN_INTERVAL, '--out', OUT, '--parent', String(process.pid)], { stdio: 'ignore' })
     .on('error', (e) => { state.error = '无法启动扫描代理：' + e.message; });
+}
+
+function alive(pid) {
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
 }
 
 function readJson(name) {
@@ -50,9 +54,17 @@ function poll() {
   }
   if (scan && scan.at > state.scanAt) { state.networks = scan.data.networks; state.scanAt = scan.at; state.error = null; }
   if (err && err.at > errorAt && err.at > state.scanAt) { errorAt = err.at; state.error = err.data.message; }
-  // 代理没了（崩溃、被重启）就再拉起来
+  // 没有 WiFi 网卡时代理只写 error.json，所以两个文件都算心跳
+  for (const f of [iface, err]) if (f && f.at > beatAt) { beatAt = f.at; agentPid = f.data.pid || agentPid; }
   const now = Date.now();
-  if (now - launchedAt > 6000 && now - state.ifaceAt > 6000) launchAgent();
+  if (beatAt < launchedAt) { // 刚拉起来、还没写出第一条：多等一会儿，别重复启动
+    if (now - launchedAt > 15000) launchAgent();
+  } else if (!alive(agentPid)) launchAgent(); // 代理没了（崩溃、授权后重启）就马上再拉起来
+  else if (now - beatAt > 20000) { // 进程还在但卡死了：先结束旧的，下一轮再拉起，保证同时只有一个
+    console.log('[agent] 代理无响应，重启');
+    beatAt = now;
+    try { process.kill(agentPid, 'SIGKILL'); } catch {}
+  }
 }
 
 function startAgent() {
@@ -73,7 +85,8 @@ process.on('exit', cleanup);
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => process.exit(0));
 
 const server = http.createServer((req, res) => {
-  const url = new URL(req.url, 'http://x');
+  let url, p;
+  try { url = new URL(req.url, 'http://x'); p = decodeURIComponent(url.pathname); } catch { res.writeHead(400); return res.end('Bad request'); } // 畸形地址不能让服务崩掉
   if (url.pathname === '/api/scan') {
     const body = JSON.stringify({ ok: state.available && !!state.iface, error: state.error, now: Date.now(), ifaceAt: state.ifaceAt, scanAt: state.scanAt, iface: state.iface, networks: state.networks });
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -87,7 +100,6 @@ const server = http.createServer((req, res) => {
     res.writeHead(204);
     return res.end();
   }
-  let p = decodeURIComponent(url.pathname);
   if (p === '/') p = '/index.html';
   if (!ALLOWED.some((re) => re.test(p)) || p.includes('..')) { res.writeHead(404); return res.end('Not found'); }
   const file = path.join(ROOT, p);

@@ -29,6 +29,9 @@ func emit(_ obj: [String: Any]) {
   }
 }
 
+let pid = ProcessInfo.processInfo.processIdentifier
+func emitError(_ message: String) { emit(["type": "error", "pid": pid, "message": message]) }
+
 func authName(_ status: CLAuthorizationStatus) -> String {
   switch status {
   case .notDetermined: return "notDetermined"
@@ -55,6 +58,7 @@ func widthMHz(_ width: CWChannelWidth?) -> Int {
   }
 }
 
+// 当前连接的加密方式是单个精确值，直接查表
 let securityTable: [(CWSecurity, String)] = [
   (.wpa3Enterprise, "WPA3 企业级"), (.wpa3Personal, "WPA3"), (.wpa3Transition, "WPA2/WPA3"),
   (.wpa2Enterprise, "WPA2 企业级"), (.wpa2Personal, "WPA2"), (.personal, "WPA/WPA2"),
@@ -63,8 +67,21 @@ let securityTable: [(CWSecurity, String)] = [
   (.OWE, "OWE"), (.oweTransition, "OWE"), (.none, "开放"),
 ]
 
+// supportsSecurity 是“兼容性匹配”，不是精确匹配（macOS 15 实测）：
+//   纯 WPA2 网络对 .wpa3Transition 也返回 true；开放网络对 .oweTransition 也返回 true。
+// 所以不能按表从高到低取第一个命中的，要看具体的几项组合，且不采信 *Transition。
 func securityName(_ net: CWNetwork) -> String {
-  for (sec, name) in securityTable where net.supportsSecurity(sec) { return name }
+  let has = net.supportsSecurity
+  // 企业级没有样本可测；两项都命中时按较低的报，宁可低报也不虚高
+  if has(.wpa2Enterprise) { return "WPA2 企业级" }
+  if has(.wpa3Enterprise) { return "WPA3 企业级" }
+  if has(.wpa3Personal) { return has(.wpa2Personal) ? "WPA2/WPA3" : "WPA3" }
+  if has(.wpa2Personal) { return has(.wpaPersonal) ? "WPA/WPA2" : "WPA2" }
+  if has(.wpaPersonal) { return "WPA" }
+  if has(.wpaEnterprise) || has(.enterprise) { return "企业级" }
+  if has(.WEP) || has(.dynamicWEP) { return "WEP" }
+  if has(.OWE) { return "OWE" }
+  if has(.none) { return "开放" }
   return "未知"
 }
 
@@ -74,7 +91,8 @@ func securityName(_ sec: CWSecurity) -> String {
 
 func phyName(_ net: CWNetwork, band: String) -> String {
   if net.supportsPHYMode(.mode11ax) { return band == "6" ? "WiFi 6E" : "WiFi 6" }
-  if net.supportsPHYMode(.mode11ac) { return "WiFi 5" }
+  // 802.11ac 只存在于 5 GHz；有的路由器在 2.4 GHz 广播非标准的 VHT 能力，系统就只报 ac 不报 n，实际是 WiFi 4
+  if net.supportsPHYMode(.mode11ac) { return band == "2.4" ? "WiFi 4" : "WiFi 5" }
   if net.supportsPHYMode(.mode11n) { return "WiFi 4" }
   return "WiFi 3 及更早"
 }
@@ -89,33 +107,77 @@ func phyName(_ mode: CWPHYMode, band: String) -> String {
   }
 }
 
-// 不少路由器会在信标里广播 BSS Load（信息元素 11）：自己挂了几台设备、信道有多忙。
-// 这是不抓包就能拿到的、唯一和“接收设备”有关的信息；路由器不广播就没有。
-func bssLoad(_ net: CWNetwork) -> (sta: Int, util: Int)? {
+// 取信标里某个信息元素（IE）的内容；没有定位授权时系统不给 IE
+func element(_ id: UInt8, in net: CWNetwork) -> [UInt8]? {
   guard let data = net.informationElementData else { return nil }
   let b = [UInt8](data)
   var i = 0
   while i + 2 <= b.count {
-    let id = b[i], len = Int(b[i + 1])
+    let len = Int(b[i + 1])
     if i + 2 + len > b.count { break }
-    if id == 11 && len >= 3 {
-      return (Int(b[i + 2]) | Int(b[i + 3]) << 8, Int((Double(b[i + 4]) * 100 / 255).rounded()))
-    }
+    if b[i] == id { return Array(b[(i + 2)..<(i + 2 + len)]) }
     i += 2 + len
   }
   return nil
 }
 
+// 不少路由器会在信标里广播 BSS Load（信息元素 11）：自己挂了几台设备、信道有多忙。
+// 这是不抓包就能拿到的、唯一和“接收设备”有关的信息；路由器不广播就没有。
+func bssLoad(_ net: CWNetwork) -> (sta: Int, util: Int)? {
+  guard let v = element(11, in: net), v.count >= 3 else { return nil }
+  return (Int(v[0]) | Int(v[1]) << 8, Int((Double(v[2]) * 100 / 255).rounded()))
+}
+
+// 40 MHz 的副信道在主信道上方（1）还是下方（-1），取自 HT Operation（信息元素 61）
+func secondaryOffset(_ net: CWNetwork) -> Int? {
+  guard let v = element(61, in: net), v.count >= 2 else { return nil }
+  switch v[1] & 0x03 {
+  case 1: return 1
+  case 3: return -1
+  default: return nil
+  }
+}
+
 // ---------- 扫描循环 ----------
+func scanOnce() {
+  do {
+    guard let iface = CWWiFiClient.shared().interface() else { return }
+    let nets = try iface.scanForNetworks(withName: nil, includeHidden: true)
+    let list: [[String: Any]] = nets.map { n in
+      let b = bandName(n.wlanChannel?.channelBand)
+      let width = widthMHz(n.wlanChannel?.channelWidth)
+      var d: [String: Any] = [
+        "ssid": n.ssid ?? NSNull(),
+        "bssid": n.bssid ?? NSNull(),
+        "rssi": n.rssiValue,
+        "noise": n.noiseMeasurement,
+        "ch": n.wlanChannel?.channelNumber ?? 0,
+        "band": b,
+        "width": width,
+        "sec": securityName(n),
+        "phy": phyName(n, band: b),
+      ]
+      if b == "2.4" && width == 40, let sec = secondaryOffset(n) { d["sec40"] = sec }
+      if let load = bssLoad(n) { d["sta"] = load.sta; d["util"] = load.util }
+      return d
+    }
+    emit(["type": "scan", "networks": list])
+  } catch {
+    emitError("扫描失败：\(error.localizedDescription)")
+  }
+}
+
+// 扫描会阻塞好几秒，放到后台队列里跑；主循环每秒写一次 iface.json，服务端靠它判断代理是否还活着
 func runScanLoop(interval: Int, parent: pid_t?) -> Never {
   let location = CLLocationManager()
   let client = CWWiFiClient.shared()
-  let pid = ProcessInfo.processInfo.processIdentifier
-  var tick = 0
+  let scanQueue = DispatchQueue(label: "netscan.scan")
+  let idle = DispatchSemaphore(value: 1)
+  var sinceScan = interval
   while true {
     if let parent = parent, kill(parent, 0) != 0, errno == ESRCH { exit(0) }
     guard let iface = client.interface() else {
-      emit(["type": "error", "message": "找不到 WiFi 网卡"])
+      emitError("找不到 WiFi 网卡")
       Thread.sleep(forTimeInterval: 3)
       continue
     }
@@ -139,31 +201,15 @@ func runScanLoop(interval: Int, parent: pid_t?) -> Never {
       "country": iface.countryCode() ?? NSNull(),
     ])
 
-    if tick % interval == 0 {
-      do {
-        let nets = try iface.scanForNetworks(withName: nil)
-        let list: [[String: Any]] = nets.map { n in
-          let b = bandName(n.wlanChannel?.channelBand)
-          var d: [String: Any] = [
-            "ssid": n.ssid ?? NSNull(),
-            "bssid": n.bssid ?? NSNull(),
-            "rssi": n.rssiValue,
-            "noise": n.noiseMeasurement,
-            "ch": n.wlanChannel?.channelNumber ?? 0,
-            "band": b,
-            "width": widthMHz(n.wlanChannel?.channelWidth),
-            "sec": securityName(n),
-            "phy": phyName(n, band: b),
-          ]
-          if let load = bssLoad(n) { d["sta"] = load.sta; d["util"] = load.util }
-          return d
-        }
-        emit(["type": "scan", "networks": list])
-      } catch {
-        emit(["type": "error", "message": "扫描失败：\(error.localizedDescription)"])
+    // 上一次扫描还没回来就跳过，绝不叠加
+    if sinceScan >= interval, idle.wait(timeout: .now()) == .success {
+      sinceScan = 0
+      scanQueue.async {
+        scanOnce()
+        idle.signal()
       }
     }
-    tick += 1
+    sinceScan += 1
     Thread.sleep(forTimeInterval: 1)
   }
 }

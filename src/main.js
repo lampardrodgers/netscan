@@ -4,7 +4,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { BANDS, norm, quality, blocks, verdict, overlapFrac } from './data.js';
+import { BANDS, norm, quality, blocks, gain, verdict, overlapFrac, ONLY_BLOCK } from './data.js';
 import { createSource } from './source.js';
 
 const T = 40; // 频谱历史切片数
@@ -21,6 +21,20 @@ const ADD = THREE.AdditiveBlending;
 const rad = THREE.MathUtils.degToRad;
 
 const src = await createSource(T); // 实时扫描优先，不可用时是模拟数据
+const SPAN = Math.round(T * STEP * (src.histEvery || 1)); // 频谱历史覆盖多少秒
+
+// 画哪些频段、信道在启动时就定下来了。首次扫描漏掉、之后才出现的（6 GHz、5 GHz 100–144），记下来并重新载入一次
+let keep = {};
+try { keep = JSON.parse(sessionStorage.getItem('netscan.keep')) || {}; } catch { /* 读不了就当没有 */ }
+const isMid5 = (a) => a.band === '5' && a.ch >= 100 && a.ch <= 144;
+const HAS6 = !!keep.has6 || src.aps.some((a) => a.band === '6'); // 没有 6 GHz 网络时（比如中国大陆）就不给它留位置
+const WIDE5 = src.country !== 'CN' || !!keep.wide5 || src.aps.some(isMid5); // 中国大陆不开放 5 GHz 的 100–144 信道：没人用就不画
+function ensureShown(a) {
+  const has6 = HAS6 || a.band === '6', wide5 = WIDE5 || isMid5(a);
+  if (has6 === HAS6 && wide5 === WIDE5) return;
+  try { sessionStorage.setItem('netscan.keep', JSON.stringify({ has6, wide5, mode: state.mode, band: state.band })); } catch { return; } // 记不住就别重载，免得反复刷新
+  location.reload();
+}
 
 // ---------- 配色与坐标映射 ----------
 const BAND_COL = { '2.4': 0xbf5af2, '5': 0x409cff, '6': 0x30d158 }; // 苹果系统色
@@ -29,10 +43,9 @@ const ROLE_COL = { mine: 0x64d2ff, sib: 0x64d2ff, int: 0xff453a };
 const colorOf = (a) => (a.role === 'oth' ? BAND_COL[a.band] : ROLE_COL[a.role]);
 const cssCol = (n) => '#' + n.toString(16).padStart(6, '0');
 const ROLE_TEXT = { mine: '当前连接', int: '抢信道', sib: '同一路由', oth: '—' };
+const ROLE_ORDER = ['mine', 'int', 'sib', 'oth']; // 列表按“关系”排序时的先后
 const dimOf = (a) => (a.role === 'oth' ? 0.8 : a.role === 'sib' ? 0.55 : 1);
 
-// 没有 6 GHz 网络时（比如中国大陆）就不给它留位置
-const HAS6 = src.aps.some((a) => a.band === '6');
 const SHOWN = HAS6 ? ['2.4', '5', '6'] : ['2.4', '5'];
 const SECT = HAS6 ? { '2.4': [0, 100], '5': [112, 268], '6': [280, 348] } : { '2.4': [8, 128], '5': [148, 344] };
 // “横向 = 信道”的两个视图（拥堵、频谱）里，每个频段是一个独立的组：宽屏左右并排，窄屏前后排成几排、每排占满宽度
@@ -203,7 +216,7 @@ const MODES = {
   strength: { view: 'towers', hint: '柱子越高，信号越强' },
   crowd: { view: 'lanes', hint: '每根柱子是一个信道 · 占用它的网络一块块叠上去，越高越挤' },
   radar: { view: 'galaxy', hint: '离中心越近、越高，信号越强 · 角度是信道 · 红线是在抢你的信道' },
-  spectrum: { view: 'spectrum', hint: `高度是强度 · 宽度是占用带宽 · 厚度是时间：最前面是现在，往后是最近 ${Math.round(T * STEP)} 秒` },
+  spectrum: { view: 'spectrum', hint: `高度是强度 · 宽度是占用带宽 · 厚度是时间：最前面是现在，往后是最近 ${SPAN} 秒` },
   list: { view: 'spectrum', hint: '' },
 };
 const LABEL_MODES = { auto: '标签·自动', mine: '标签·仅我', none: '标签·隐藏' }; // 自动：要紧的带名字；仅我：只留当前连接；隐藏：全收起。收起的点一下网络就显示
@@ -305,20 +318,18 @@ lanes.names = (a) => a.role === 'mine' || a.role === 'int'; // 只给自己和�
 const CP = HAS6 ? 0.6 : 1.02, CD = 1.6; // 柱子的间距、进深
 const TILE = { idle: 0x2c2c31, mine: 0x1c5068, best: 0x1e6a3c };
 {
-  // 中国大陆不开放 5 GHz 的 100–144 信道：没人用就不画，省得一大片空着
-  const wide5 = src.country !== 'CN' || src.aps.some((a) => a.band === '5' && a.ch >= 100 && a.ch <= 144);
   const range = (a, b, st) => Array.from({ length: Math.floor((b - a) / st) + 1 }, (_, i) => a + i * st);
   const CHS = {
     '2.4': range(1, 13, 1).map((c) => [c, 20, String(c)]),
-    '5': [...range(36, 64, 4), ...(wide5 ? range(100, 144, 4) : []), ...range(149, 165, 4)].map((c) => [c, 20, String(c)]),
-    '6': range(7, 215, 16).map((c) => [c, 80, String(c - 6)]), // 6 GHz 信道太多，按 80 MHz 一组
+    '5': [...range(36, 64, 4), ...(WIDE5 ? range(100, 144, 4) : []), ...range(149, 165, 4)].map((c) => [c, 20, String(c)]),
+    '6': [...range(7, 215, 16).map((c) => [c, 80, String(c - 6)]), [227, 40, '225'], [233, 20, '233']], // 6 GHz 信道太多，按 80 MHz 一组；末尾剩下的凑不满
   };
   for (const band of SHOWN) {
-    let x = 0, prev = null;
+    let x = 0, prev = null; // prev：上一根柱子的频率上沿
     const cols = CHS[band].map(([ch, cw, label]) => {
       const f = BANDS[band].cf(ch);
-      if (prev != null && f - prev > cw + 1) x += CP * 0.7; // 频率不连续的地方留个缺口
-      prev = f;
+      if (prev != null && band !== '2.4' && f - cw / 2 - prev > 1) x += CP * 0.7; // 频率不连续的地方留个缺口
+      prev = f + cw / 2;
       const col = { ch, f, cw, label, x };
       x += CP;
       return col;
@@ -345,7 +356,7 @@ const TILE = { idle: 0x2c2c31, mine: 0x1c5068, best: 0x1e6a3c };
     }
     G.add(lineOf([new THREE.Vector3(-W / 2 - 0.25, 0, CD / 2 + 0.25), new THREE.Vector3(W / 2 + 0.25, 0, CD / 2 + 0.25)], col, 0.9));
     anchor(lanes, BANDS[band].name, 'band', 0, 0, CD / 2, { parent: G, off: [0, 0, 2.1] }).el.style.color = BAND_TEXT[band];
-    const want = new Set([...BANDS[band].ticks.map(String), cols[cols.length - 1].label]);
+    const want = new Set([...BANDS[band].ticks.map(String), ...(band === '6' ? [] : [cols[cols.length - 1].label])]); // 6 GHz 末尾两根挨得近，只标 225
     for (const c of cols) if (want.has(c.label)) anchor(lanes, c.label, 'tick', c.x, 0, CD / 2, { parent: G, off: [0, 0, 0.85] });
   }
   // 推荐信道：地上一圈绿框 + 一个提示
@@ -590,7 +601,7 @@ function rebuildLinks() {
   if (me && me.g) {
     links.push({ from: me, to: null, col: ROLE_COL.mine, n: PER[0], speed: 0.55, lift: 1.4 });
     const ints = src.aps.filter((a) => a.role === 'int' && a.g).sort((p, q) => q.rssi - p.rssi).slice(0, MAXL - 1);
-    for (const a of ints) links.push({ from: a, to: me, col: ROLE_COL.int, n: PER[1], speed: 0.22 + a.overlap * 0.15, lift: 2.2 });
+    for (const a of ints) links.push({ from: a, to: me, col: ROLE_COL.int, n: PER[1], speed: 0.22 + a.weight * 0.15, lift: 2.2 });
   }
   let start = 0;
   const c = new THREE.Color();
@@ -699,7 +710,7 @@ SHOWN.forEach((band, i) => {
   G.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(tpts), lineMat(0xffffff, 0.45)));
   const tw = last ? null : ['rows2', 'solo']; // 并排成一排时只在最右边那个频段标一次
   anchor(spectrum, '现在', 'time', tx, 0, ZF, { parent: G, off: [1.3, 0, 0], when: tw });
-  anchor(spectrum, `${Math.round(T * STEP)} 秒前`, 'time', tx, 0, ZB, { parent: G, off: [1.6, 0, 0], when: tw });
+  anchor(spectrum, `${SPAN} 秒前`, 'time', tx, 0, ZB, { parent: G, off: [1.6, 0, 0], when: tw });
 });
 spectrum.add = (a) => {
   const col = colorOf(a);
@@ -799,9 +810,11 @@ function removeAp(a) {
   if (state.sel === a) select(null);
   if (state.hover === a) state.hover = null;
 }
-src.on.add = addAp;
+src.on.add = (a) => { ensureShown(a); addAp(a); };
+src.on.info = (a) => { if (state.sel === a) fillDetail(a); };
 src.on.remove = removeAp;
 src.on.change = (a) => { // 关系或信道变了：重建它的模型（颜色、位置都可能不同）
+  ensureShown(a);
   if (!SHOWN.includes(a.band)) return;
   if (!a.lbl) return addAp(a);
   for (const v of Object.values(VIEWS)) { v.remove(a); v.add(a); }
@@ -835,7 +848,7 @@ function fit(name) {
   if (innerWidth <= 860 && name !== 'list') tgt.y += dist * tan * 0.08; // 手机上顶部有一张状态卡，把场景稍微下移
   return { pos: tgt.clone().addScaledVector(new THREE.Vector3(...p.dir).normalize(), dist), tgt, fov: p.fov };
 }
-let tween = null;
+let tween = null, resizeTimer = 0;
 function flyTo(to, dur = 0.65) {
   tween = { p0: camera.position.clone(), t0: controls.target.clone(), p1: to.pos, t1: to.tgt, f0: camera.fov, f1: to.fov, t: 0, dur };
   controls.enabled = false;
@@ -850,7 +863,8 @@ function setMode(m, dur) {
   resize();
   flyTo(fit(m), dur);
   if (m === 'list') renderPractical();
-  setTimeout(resize, 650); // 列表模式下画布高度有过渡动画
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(resize, 650); // 列表模式下画布高度有过渡动画
 }
 function stageHeight() {
   // 过渡期间用目标高度，避免相机先按旧尺寸取景
@@ -882,7 +896,7 @@ function fillDetail(a) {
   const col = cssCol(colorOf(a));
   $('#dDot').style.background = col;
   $('#dSsid').textContent = a.ssid;
-  $('#dRole').textContent = a.role === 'int' ? `在抢你的信道 · 重叠 ${Math.round(a.overlap * 100)}%` : a.role === 'mine' ? (src.guess ? '当前连接（按信道推测）' : '当前连接') : a.role === 'sib' ? '你的路由器发出的另一个网络，不算干扰' : '和你的信道不重叠，互不影响';
+  $('#dRole').textContent = a.role === 'int' ? `在抢你的信道 · 占了你 ${Math.max(1, Math.round(a.overlap * 100))}% 的带宽${a.onPrimary ? '，压在主信道上' : ''}` : a.role === 'mine' ? (src.guess ? '当前连接（按信道推测）' : '当前连接') : a.role === 'sib' ? '你的路由器发出的另一个网络，不算干扰' : '和你的信道不重叠，互不影响';
   const rows = [['频段 / 信道', `${BANDS[a.band].name} · ${a.ch}`], ['带宽', `${a.w} MHz`], ['协议', a.gen || '未知'], ['加密', a.sec, a.sec === '开放' ? 'warn' : '']];
   if (a.vendor) rows.push(['厂商', a.vendor]);
   if (a.type) rows.push(['设备类型', a.type]);
@@ -904,15 +918,16 @@ function pick(ev) {
     for (const a of src.aps) {
       if (!a.r || !vis(a)) continue;
       const pos = a.r.posAttr.array, base = (T - 1) * (K + 1) * 3;
-      let inside = false, jx = 0, jy = 0;
+      let inside = false, behind = false, jx = 0, jy = 0;
       for (let k = 0; k <= K + 1; k++) {
         const q = base + Math.min(k, K) * 3;
         v3.set(pos[q], k === 0 || k > K ? 0 : pos[q + 1], pos[q + 2]).applyMatrix4(spectrum.bands[a.band].matrixWorld).project(camera);
+        if (v3.z >= 1) { behind = true; break; } // 转到相机背后的点投影会翻过来，不能算
         const x = (v3.x * 0.5 + 0.5) * r.width, y = (-v3.y * 0.5 + 0.5) * r.height;
         if (k > 0 && (y > py) !== (jy > py) && px < ((jx - x) * (py - y)) / (jy - y) + x) inside = !inside;
         jx = x; jy = y;
       }
-      if (inside && (!best || a.sm < best.sm)) best = a;
+      if (inside && !behind && (!best || a.sm < best.sm)) best = a;
     }
     if (best) return best;
   }
@@ -975,7 +990,15 @@ document.querySelector('thead').addEventListener('click', (e) => {
   renderPractical();
 });
 let authMsg = '';
+// 顶部那条提示：扫描出错、正在用模拟数据、缺授权，三者取最要紧的一条；只有缺授权时点它有用
+function notice() {
+  if (src.fallbackReason) return { text: `正在显示模拟数据：${src.fallbackReason}` };
+  if (src.error) return { text: src.error };
+  if (src.live && src.auth !== 'authorized') return { text: authMsg || '网络名称被系统隐藏 · 点这里授权显示', auth: true };
+  return null;
+}
 $('#authHint').addEventListener('click', async () => {
+  if (!notice()?.auth) return;
   const local = ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname);
   if (!local) { authMsg = '请在运行 NetScan 的那台 Mac 上点这里授权'; return renderHud(); }
   await fetch('/api/authorize', { method: 'POST' }).catch(() => {});
@@ -990,8 +1013,9 @@ function renderHud() {
   $('#simBadge').hidden = src.live;
   $('#statusText').textContent = src.live ? (src.stale ? '扫描中断' : '实时扫描') : '演示';
   document.querySelector('.status').classList.toggle('stale', !!src.stale);
-  $('#authHint').hidden = !(src.live && src.auth !== 'authorized');
-  $('#authHint').textContent = authMsg || '网络名称被系统隐藏 · 点这里授权显示';
+  const note = notice();
+  $('#authHint').hidden = !note;
+  if (note) { $('#authHint').textContent = note.text; $('#authHint').style.cursor = note.auth ? '' : 'default'; }
 
   const v = verdict(src);
   $('#vIcon').className = 'v-icon ' + (v.level === 'good' ? '' : v.level);
@@ -1029,7 +1053,8 @@ function renderHud() {
   const h = src.connHist, W = spark.width, H = spark.height;
   sctx.clearRect(0, 0, W, H);
   if (h.length > 1) {
-    const lo = Math.min(...h) - 4, hi = Math.max(...h) + 4;
+    // 纵轴至少跨 20 dB：一两个 dB 的正常抖动看起来就该是平的
+    const min = Math.min(...h), max = Math.max(...h), pad = Math.max(4, (20 - (max - min)) / 2), lo = min - pad, hi = max + pad;
     const y = (val) => H - 6 - ((val - lo) / (hi - lo)) * (H - 12);
     sctx.beginPath();
     h.forEach((val, i) => { const x = (i / 119) * W; i ? sctx.lineTo(x, y(val)) : sctx.moveTo(x, y(val)); });
@@ -1037,13 +1062,16 @@ function renderHud() {
     sctx.stroke();
     sctx.lineTo(((h.length - 1) / 119) * W, H); sctx.lineTo(0, H); sctx.closePath();
     sctx.fillStyle = 'rgba(100,210,255,.12)'; sctx.fill();
+    sctx.fillStyle = 'rgba(235,235,245,.6)'; sctx.font = '20px -apple-system, system-ui, sans-serif'; sctx.textAlign = 'right'; // 画布是两倍分辨率
+    sctx.fillText(`${Math.round(hi)}`, W - 4, 20);
+    sctx.fillText(`${Math.round(lo)} dBm`, W - 4, H - 6);
   }
 
-  const ints = src.aps.filter((a) => a.role === 'int').sort((p, q) => norm(q.rssi) * q.overlap - norm(p.rssi) * p.overlap).slice(0, 5);
+  const ints = src.aps.filter((a) => a.role === 'int').sort((p, q) => norm(q.rssi) * q.weight - norm(p.rssi) * p.weight).slice(0, 5);
   $('#intList').replaceChildren(...(ints.length ? ints.map((a) => {
     const li = el('li');
     const bar = el('div', 'b'), fill = el('span');
-    fill.style.width = Math.round(norm(a.rssi) * a.overlap * 100) + '%';
+    fill.style.width = Math.round(norm(a.rssi) * a.weight * 100) + '%';
     bar.append(fill);
     li.append(el('span', 'n', a.ssid), el('span', 'v', `${quality(a.rssi).word} ${Math.round(a.rssi)}`), bar);
     li.addEventListener('click', () => select(a));
@@ -1057,15 +1085,15 @@ function renderHud() {
     const bar = el('div', 'b'), fill = el('span');
     fill.style.width = Math.max(3, Math.round(b.load * 100)) + '%';
     bar.append(fill);
-    row.append(el('span', null, b.label), bar, el('span', 'tag ' + (b.current ? 'cur' : b.best ? 'best' : 'dfs'), b.current ? '你在这' : b.best ? '推荐' : b.dfs ? 'DFS' : '可用'));
+    row.append(el('span', null, b.label), bar, el('span', 'tag ' + (b.current ? 'cur' : b.best ? 'best' : ''), b.current ? '你在这' : b.best ? '推荐' : b.dfs ? 'DFS' : '可用'));
     return row;
   }));
   const best = bl.find((b) => b.best), cur = bl.find((b) => b.current);
   $('#advice').hidden = !best;
   if (best) {
-    $('#advice').textContent = best === cur
-      ? '你现在的信道已经是最空的，不用调整。'
-      : `建议把路由器换到信道 ${best.label}，比现在空 ${Math.round((cur.load - best.load) * 100)}%${best.dfs ? '（DFS 信道，遇雷达会自动避让）' : ''}。`;
+    $('#advice').textContent = bl.length === 1 ? ONLY_BLOCK(me.w) : best === cur
+      ? '其他信道没有明显更空的，不用调整。'
+      : `建议把路由器换到信道 ${best.label}，干扰比现在少约 ${gain(cur, best)}%${best.dfs ? '（DFS 信道，遇雷达会自动避让）' : ''}。`;
   }
 
   if (state.sel) {
@@ -1083,12 +1111,14 @@ function renderPractical() {
     tile('当前连接', me ? me.ssid : '未连接', me ? `信道 ${me.ch} · ${me.w} MHz${me.gen ? ' · ' + me.gen : ''}` : ''),
     tile('信号 / 信噪比', me ? `${Math.round(c.rssi)} dBm / ${Math.round(c.snr)} dB` : '--', me ? `${quality(c.rssi).word} · 协商速率 ${c.rate} Mbps` : ''),
     tile('抢信道的网络', `${nInt} 个`, nInt ? '表格里“关系”一列标了出来' : '信道干净', nInt ? 'bad' : 'good'),
-    tile('建议信道', !best ? '--' : best === cur ? '保持不变' : best.label, !best ? '' : best === cur ? '当前已最空' : `比现在空 ${Math.round((cur.load - best.load) * 100)}%`, 'good'),
+    tile('建议信道', !best ? '--' : best === cur ? '保持不变' : best.label, !best ? '' : best === cur ? '没有明显更空的' : `干扰少约 ${gain(cur, best)}%`, 'good'),
     tile('安全提示', nOpen ? `${nOpen} 个开放网络` : '无', nOpen ? '附近有未加密网络，不要连接' : '', nOpen ? 'bad' : ''));
 
   const { k, asc } = state.sort;
+  const val = (x) => (k === 'role' ? ROLE_ORDER.indexOf(x.role) : x[k]);
   const rows = src.aps.filter(vis).sort((p, q) => {
-    const a = p[k] ?? -1, b = q[k] ?? -1;
+    const a = val(p), b = val(q);
+    if (a == null || b == null) return (a == null) - (b == null); // 没有数据的不管升序降序都排最后
     const d = typeof a === 'number' ? a - b : String(a).localeCompare(String(b), 'zh');
     return asc ? d : -d;
   });
@@ -1216,6 +1246,8 @@ function frame() {
 for (let i = 0; i < 8; i++) src.step();
 resize();
 renderHud();
-setMode('strength', reduceMotion ? 0.01 : 2.2);
+if (keep.band && SHOWN.includes(keep.band)) document.querySelector(`#filters [data-band="${keep.band}"]`).click();
+setMode(MODES[keep.mode] ? keep.mode : 'strength', reduceMotion ? 0.01 : 2.2);
+if (keep.mode) { try { sessionStorage.setItem('netscan.keep', JSON.stringify({ has6: HAS6, wide5: WIDE5 })); } catch { /* 无所谓 */ } } // 视图只恢复这一次
 requestAnimationFrame(frame);
 window.__netscan = { state, src, setMode, select, views: VIEWS };
