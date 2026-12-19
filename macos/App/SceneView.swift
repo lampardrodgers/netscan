@@ -119,7 +119,7 @@ final class SceneController: NSObject {
   private func pushOptions() {
     guard isLoaded else { return }
     let o = options, list = o.mode == .list
-    let inset = Inset(l: o.showsSidebar ? ContentView.sidebarWidth + ContentView.gap : 0, t: 52, b: o.selection == nil ? 58 : 172) // 被玻璃面板挡住的边
+    let inset = Inset(l: o.showsSidebar ? ContentView.sidebarWidth + ContentView.gap : 0, t: 52, b: o.selection != nil ? 172 : o.mode == .radar ? 96 : 58) // 被玻璃面板挡住的边
     let value = Options(inset: inset, mode: list ? "" : o.mode.rawValue, band: o.band?.rawValue ?? "all", labels: o.labels.rawValue, onlyInt: o.onlyInterfering, paused: list, rows: o.twoRows ? 2 : 1, sel: o.selection)
     run("window.netscanView.set", value)
   }

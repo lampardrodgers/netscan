@@ -487,7 +487,7 @@ lanes.hits = () => src.aps.filter((a) => a.l && vis(a)).flatMap((a) => a.l.segs.
 const galaxy = { group: new THREE.Group(), k: 0, uniform: true, linksDirty: true };
 galaxy.group.visible = false;
 scene.add(galaxy.group);
-const R_OUT = 13.2;
+const R_OUT = 13.2, HALO = 4.6; // HALO：光晕是球的几倍大
 {
   const G = galaxy.group;
   const disc = flat(new THREE.Mesh(new THREE.CircleGeometry(R_OUT, 96), new THREE.MeshBasicMaterial({ color: 0x1c1c1e, transparent: true, opacity: 0.55, depthWrite: false, side: THREE.DoubleSide })));
@@ -505,8 +505,10 @@ const R_OUT = 13.2;
     G.add(lineOf(arcPts(R_OUT, rad(a0), rad(a1), 64), col, 1));
     G.add(lineOf(arcPts(R_OUT + 0.12, rad(a0), rad(a1), 64), col, 0.45));
     for (const a of [a0, a1]) G.add(lineOf([new THREE.Vector3(1.2 * Math.cos(rad(a)), 0, 1.2 * Math.sin(rad(a))), new THREE.Vector3(R_OUT * Math.cos(rad(a)), 0, R_OUT * Math.sin(rad(a)))], col, 0.16));
-    const mid = rad((a0 + a1) / 2);
-    anchor(galaxy, BANDS[band].name, 'band', (R_OUT + 2.6) * Math.cos(mid), 0.3, (R_OUT + 2.6) * Math.sin(mid)).el.style.color = BAND_TEXT[band];
+    const mid = band === '2.4' ? angOf(band, 2449.5) : rad((a0 + a1) / 2); // 2.4G 放在 6 和 11 中间，不压数字
+    const name = anchor(galaxy, BANDS[band].name, 'band', (R_OUT + 2.6) * Math.cos(mid), 0.3, (R_OUT + 2.6) * Math.sin(mid));
+    name.el.style.color = BAND_TEXT[band];
+    name.keep = true; // 转到画面底部时别掉进图例后面
     const ticks = [];
     for (const ch of BANDS[band].ticks) {
       const a = angOf(band, BANDS[band].cf(ch));
@@ -542,7 +544,7 @@ const sweepMat = new THREE.ShaderMaterial({
       float r = length(vP);
       float trail = pow(max(0.0, 1.0 - d / 1.5), 2.6);
       float edge = smoothstep(0.035, 0.0, d);
-      float al = (trail * 0.24 + edge * 0.65) * smoothstep(13.2, 9.0, r) * smoothstep(0.6, 1.6, r);
+      float al = (trail * 0.17 + edge * 0.32) * smoothstep(13.2, 9.0, r) * smoothstep(0.6, 1.6, r);
       gl_FragColor = vec4(uColor, al);
     }`,
   transparent: true, blending: ADD, depthWrite: false, side: THREE.DoubleSide,
@@ -554,33 +556,65 @@ const core = new THREE.Group();
 core.position.y = 0.55;
 const coreMesh = new THREE.Mesh(new THREE.IcosahedronGeometry(0.42, 1), new THREE.MeshBasicMaterial({ color: 0xbfe6ff, wireframe: true }));
 const coreRing = glowSprite(0x64d2ff, 1, 0.6, RING);
-core.add(coreMesh, glowSprite(0xdff4ff, 2.4, 0.8), coreRing);
+core.add(coreMesh, glowSprite(0xdff4ff, 1.9, 0.45), coreRing);
 galaxy.group.add(core);
 {
-  const glow = flat(new THREE.Mesh(new THREE.CircleGeometry(R_OUT * 0.95, 64), new THREE.MeshBasicMaterial({ map: GLOW, color: 0x2f7fd0, transparent: true, opacity: 0.55, blending: ADD, depthWrite: false, side: THREE.DoubleSide })));
+  const glow = flat(new THREE.Mesh(new THREE.CircleGeometry(R_OUT * 0.95, 64), new THREE.MeshBasicMaterial({ map: GLOW, color: 0x2f7fd0, transparent: true, opacity: 0.4, blending: ADD, depthWrite: false, side: THREE.DoubleSide })));
   glow.position.y = 0.01;
   galaxy.group.add(glow);
 }
 anchor(galaxy, '你的设备', 'you', 0, 1.75, 0).block = 90;
 
+// 光球用自己的颜色，带明暗和一圈深色边：叠在一起时也数得清有几个
+const orbMat = (col) => new THREE.ShaderMaterial({
+  uniforms: { uC: { value: new THREE.Color(col) } },
+  vertexShader: 'varying vec3 vN, vV; void main(){ vec4 p = modelViewMatrix * vec4(position, 1.0); vN = normalMatrix * normal; vV = -p.xyz; gl_Position = projectionMatrix * p; }',
+  fragmentShader: `uniform vec3 uC; varying vec3 vN, vV;
+    void main(){
+      vec3 n = normalize(vN);
+      float d = max(dot(n, normalize(vV)), 0.0);
+      float spec = pow(max(dot(n, normalize(vec3(-0.4, 0.7, 0.6))), 0.0), 18.0);
+      vec3 c = uC * (0.4 + 0.65 * d) + vec3(0.45 * spec);
+      gl_FragColor = vec4(mix(uC * 0.07, c, smoothstep(0.12, 0.42, d)), 1.0);
+    }`,
+});
+// 同信道、信号又差不多的网络会落在同一点。沿圆周把它们推开一点，离中心的距离（信号强度）不动；真实信道看地面的弧线
+const ORB_GAP = 1.1, MAX_OFF = rad(16);
+function spreadOrbs() {
+  const list = src.aps.filter((a) => a.g && vis(a)).sort((p, q) => p.g.ang - q.g.ang || (p.id < q.id ? -1 : 1));
+  for (const a of list) a.g.want = 0;
+  for (let pass = 0; pass < 12; pass++) {
+    for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
+      const g = list[i].g, k = list[j].g, r = radOf(list[i].sm), q = radOf(list[j].sm);
+      const dr = r - q;
+      if (Math.abs(dr) >= ORB_GAP) continue;
+      const need = Math.sqrt(ORB_GAP * ORB_GAP - dr * dr) / ((r + q) / 2); // 半径已经错开的就少推一点
+      const push = (need - (k.ang + k.want - g.ang - g.want)) / 2;
+      if (push <= 0 || push > need) continue;
+      g.want = Math.max(-MAX_OFF, g.want - push);
+      k.want = Math.min(MAX_OFF, k.want + push);
+    }
+  }
+}
+
 galaxy.add = (a) => {
   const col = colorOf(a), dimK = dimOf(a);
-  const size = 0.26 + Math.min(1, a.w / 160) * 0.3;
+  const size = 0.27 + Math.min(1, a.w / 160) * 0.16;
   const group = new THREE.Group();
-  const orb = new THREE.Mesh(new THREE.SphereGeometry(size, 20, 14), new THREE.MeshBasicMaterial({ color: new THREE.Color(col).lerp(new THREE.Color(0xffffff), 0.3) }));
-  const halo = glowSprite(col, size * 8, dimK);
+  const orb = new THREE.Mesh(new THREE.SphereGeometry(size, 28, 20), orbMat(col));
+  const halo = glowSprite(col, size * HALO, 0.3 * dimK);
   const hit = new THREE.Mesh(new THREE.SphereGeometry(Math.max(0.55, size * 2.4), 8, 6), new THREE.MeshBasicMaterial({ visible: false }));
   hit.userData.ap = a;
   // 从地面升到光球的光柱：越高信号越强，底下的光斑标出它在地面上的位置
-  const sg = new THREE.CylinderGeometry(0.075, 0.075, 1, 8, 1, true);
+  const sg = new THREE.CylinderGeometry(0.045, 0.045, 1, 8, 1, true);
   sg.translate(0, -0.5, 0);
   {
     const pos = sg.attributes.position, arr = new Float32Array(pos.count * 3);
     for (let i = 0; i < pos.count; i++) arr.fill(pos.getY(i) > -0.5 ? 1 : 0.22, i * 3, i * 3 + 3);
     sg.setAttribute('color', new THREE.BufferAttribute(arr, 3));
   }
-  const stem = new THREE.Mesh(sg, new THREE.MeshBasicMaterial({ color: col, vertexColors: true, transparent: true, opacity: 0.85 * dimK, blending: ADD, depthWrite: false }));
-  const foot = flat(new THREE.Mesh(new THREE.CircleGeometry(0.75, 24), new THREE.MeshBasicMaterial({ map: GLOW, color: col, transparent: true, opacity: 0.75 * dimK, blending: ADD, depthWrite: false, side: THREE.DoubleSide })));
+  const stem = new THREE.Mesh(sg, new THREE.MeshBasicMaterial({ color: col, vertexColors: true, transparent: true, opacity: 0.6 * dimK, blending: ADD, depthWrite: false }));
+  const foot = flat(new THREE.Mesh(new THREE.CircleGeometry(0.6, 24), new THREE.MeshBasicMaterial({ map: GLOW, color: col, transparent: true, opacity: 0.4 * dimK, blending: ADD, depthWrite: false, side: THREE.DoubleSide })));
   const pulses = [];
   const np = a.role === 'mine' ? 3 : 2;
   for (let i = 0; i < np; i++) { const p = glowSprite(col, 1, 0, RING); p.userData.off = i / np; pulses.push(p); group.add(p); }
@@ -594,7 +628,7 @@ galaxy.add = (a) => {
     new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: (a.role === 'oth' ? 0.5 : 0.95) * dimK, blending: ADD, depthWrite: false, side: THREE.DoubleSide })));
   arc.position.y = 0.01;
   galaxy.group.add(arc);
-  a.g = { group, halo, hit, stem, foot, arc, pulses, size, dimK, ang, ph: Math.random() * 6 };
+  a.g = { group, orb, halo, hit, stem, foot, arc, pulses, size, dimK, ang, off: null, want: 0, ph: Math.random() * 6 };
   galaxy.linksDirty = true;
 };
 galaxy.remove = (a) => { if (a.g) { drop(a.g.group); drop(a.g.arc); a.g = null; galaxy.linksDirty = true; } };
@@ -648,6 +682,7 @@ galaxy.update = (dt) => {
   belt.rotation.y += dt * 0.03;
   const cp = (time * 0.5) % 1;
   coreRing.scale.setScalar(0.6 + cp * 2.6); coreRing.material.opacity = (1 - cp) * 0.45;
+  spreadOrbs();
   for (const a of src.aps) {
     const g = a.g;
     if (!g) continue;
@@ -655,17 +690,19 @@ galaxy.update = (dt) => {
     g.group.visible = g.arc.visible = on;
     if (!on) continue;
     const r = radOf(a.sm), h = hOf(a.sm);
-    g.group.position.set(r * Math.cos(g.ang), h, r * Math.sin(g.ang));
+    g.off = g.off == null ? g.want : g.off + (g.want - g.off) * Math.min(1, dt * 4);
+    g.group.position.set(r * Math.cos(g.ang + g.off), h, r * Math.sin(g.ang + g.off));
     g.stem.scale.y = h;
     g.foot.position.y = 0.03 - h;
     g.arc.scale.set(r, r, 1);
-    const hl = a === state.hover || a === state.sel ? 1.5 : 1;
-    g.halo.scale.setScalar(g.size * 8 * hl * (1 + 0.12 * Math.sin(time * 3 + g.ph)));
+    const hl = a === state.hover || a === state.sel ? 1.4 : 1;
+    g.orb.scale.setScalar(hl);
+    g.halo.scale.setScalar(g.size * HALO * hl * (1 + 0.12 * Math.sin(time * 3 + g.ph)));
     const speed = a.role === 'mine' ? 0.55 : 0.3;
     for (const p of g.pulses) {
       const t = (time * speed + g.ph * 0.37 + p.userData.off) % 1;
       p.scale.setScalar(0.5 + t * (a.role === 'mine' ? 4.2 : 2.6) * (0.5 + norm(a.sm)));
-      p.material.opacity = (1 - t) * (1 - t) * 0.95 * g.dimK;
+      p.material.opacity = (1 - t) * (1 - t) * (a.role === 'mine' ? 0.7 : 0.22) * g.dimK; // 别人的只留一点点，不然满屏都是圈
     }
   }
   for (const l of links) {
@@ -860,7 +897,7 @@ const PRESET = {
     solo: { dir: [-0.3, 0.42, 1], tgt: [0, 2.6, -2], w: 21, h: 13 } },
   list: { dir: [0, 0.2, 1], tgt: [0, 2.9, -1.5], w: 41, h: 10.5, fov: 16, solo: { w: 24 } },
 };
-const EMBED_ZOOM = { strength: 0.76, crowd: 1.02, radar: 0.76, spectrum: 0.97 }; // App 里两侧没有面板压着，可以离得更近
+const EMBED_ZOOM = { strength: 0.76, crowd: 1.02, radar: 0.8, spectrum: 0.97 }; // App 里两侧没有面板压着，可以离得更近
 const BANDED = { crowd: 1, spectrum: 1, list: 1 }; // 这几个模式的取景跟着频段布局走
 function fit(name) {
   const portrait = freeAspect() < 0.8;
@@ -1179,8 +1216,9 @@ function updateLabels() {
     v3.copy(an.pos).applyMatrix4(an.parent.matrixWorld);
     if (an.off) v3.add(an.off);
     v3.project(camera);
-    if (v3.z >= 1 || Math.abs(v3.x) > 1.02 || Math.abs(v3.y) > 1.02) { an.el.style.opacity = 0; continue; }
-    const sx = (v3.x * 0.5 + 0.5) * w, sy = (-v3.y * 0.5 + 0.5) * h;
+    if (v3.z >= 1 || Math.abs(v3.x) > 1.02 || Math.abs(v3.y) > (an.keep ? 1.3 : 1.02)) { an.el.style.opacity = 0; continue; }
+    const sx = (v3.x * 0.5 + 0.5) * w, y = (-v3.y * 0.5 + 0.5) * h;
+    const sy = isNative && an.keep ? Math.min(y, h - insetNow.b + 16) : y;
     an.el.style.transform = `translate(${sx.toFixed(1)}px,${sy.toFixed(1)}px) translate(-50%,-50%)`;
     an.el.style.opacity = 1;
     if (an.block) placed.push([sx - an.block / 2, sy - 13, an.block, 26]); // 网络标签要给它让位
@@ -1225,7 +1263,7 @@ function updateLabels() {
 // ---------- 逐帧更新 ----------
 const clock = new THREE.Clock();
 const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
-const BLOOM = { strength: 0.26, crowd: 0.12, radar: 1.1, spectrum: 0.42, list: 0.08 };
+const BLOOM = { strength: 0.26, crowd: 0.12, radar: 0.5, spectrum: 0.42, list: 0.08 };
 const BLOOM_R = { radar: 0.75 }; // 星图的光晕铺得更开
 let simAcc = 0, hudAcc = 0, tblAcc = 0;
 

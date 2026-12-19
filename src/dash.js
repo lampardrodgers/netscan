@@ -298,6 +298,7 @@ $('#clearBtn').addEventListener('click', () => {
   survey.points = []; survey.demo = false; saveSurvey(); renderMap();
 });
 $('#demoBtn').addEventListener('click', loadDemo);
+$('#demoBtn2').addEventListener('click', loadDemo);
 $('#planFile').addEventListener('change', (e) => {
   const file = e.target.files[0];
   if (!file) return;

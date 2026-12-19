@@ -10,7 +10,7 @@ struct SidebarView: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 22) {
         section("当前连接") {
-          if let me = s.me { connection(me, s) } else { Text("这台 Mac 没有连上 WiFi").foregroundStyle(.secondary) }
+          if let me = s.me { connection(me, s) } else if s.lastScan != nil { VerdictRow(verdict: s.verdict) }
         }
         section("和你抢信道的网络") {
           if s.interfering.isEmpty {
@@ -59,6 +59,7 @@ struct SidebarView: View {
       }
     }
     .padding(.vertical, 2)
+    if s.lastScan != nil { VerdictRow(verdict: s.verdict) }
     Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 8) {
       GridRow { stat("信号强度", s.conn.rssi, "dBm"); stat("信噪比", s.conn.snr, "dB") }
       GridRow { stat("协商速率", s.conn.rate, "Mbps"); stat("环境噪声", s.conn.noise, "dBm") }
@@ -113,6 +114,28 @@ struct SidebarView: View {
   }
 }
 
+/// 一句话结论：现在好不好，要不要动
+private struct VerdictRow: View {
+  let verdict: Analysis.Verdict
+
+  var body: some View {
+    let tint: Color = verdict.level == .good ? .green : verdict.level == .warn ? .orange : .red
+    HStack(alignment: .firstTextBaseline, spacing: 8) {
+      Image(systemName: verdict.level == .good ? "checkmark.circle.fill" : "exclamationmark.circle.fill").foregroundStyle(tint)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(verdict.title).fontWeight(.semibold)
+        if !verdict.text.isEmpty { Text(verdict.text).font(.callout).foregroundStyle(.secondary) }
+      }
+      .fixedSize(horizontal: false, vertical: true)
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .padding(.horizontal, 11)
+    .padding(.vertical, 9)
+    .glassTile()
+    .accessibilityElement(children: .combine)
+  }
+}
+
 /// 最近 60 秒的信号。纵轴至少跨 20 dB：一两个 dB 的正常抖动看起来就该是平的
 private struct SignalChart: View {
   let samples: [ScanStore.Sample]
@@ -131,6 +154,7 @@ private struct SignalChart: View {
     .chartYAxis {
       AxisMarks(position: .trailing, values: [floor, top]) { AxisGridLine(); AxisValueLabel() }
     }
+    .chartPlotStyle { $0.clipped() } // 刚滑出 60 秒的那一点别画到框外
     .accessibilityLabel("最近 60 秒信号强度")
   }
 }

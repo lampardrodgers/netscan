@@ -1,6 +1,6 @@
 {
   "name": "netscan",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "三维可视化的 WiFi 环境扫描",
   "scripts": {
     "start": "node server.js",

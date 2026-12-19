@@ -20,7 +20,7 @@ struct ContentView: View {
           SidebarView().frame(width: Self.sidebarWidth).transition(.move(edge: .leading).combined(with: .opacity))
         }
         VStack(spacing: 10) {
-          if list { NetworkListView() } else { SceneHeader(); Spacer(minLength: 0) }
+          if list { NetworkListView() } else { NoticeBar(); Spacer(minLength: 0) }
           if let selected {
             DetailCard(network: selected) { options.selection = nil }
               .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -82,15 +82,6 @@ struct ContentView: View {
   }
 }
 
-/// 浮在三维画面上方的结论
-private struct SceneHeader: View {
-  @Environment(ScanStore.self) private var store
-  var body: some View {
-    if store.state.lastScan != nil { VerdictCard(verdict: store.state.verdict) }
-    NoticeBar()
-  }
-}
-
 /// 画面底部的图例和说明
 private struct SceneLegend: View {
   @Environment(ScanStore.self) private var store
@@ -116,27 +107,6 @@ private struct SceneLegend: View {
       Text(title)
     }
     .fixedSize()
-  }
-}
-
-struct VerdictCard: View {
-  let verdict: Analysis.Verdict
-  var body: some View {
-    HStack(spacing: 11) {
-      Image(systemName: verdict.level == .good ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
-        .font(.system(size: 24))
-        .symbolRenderingMode(.palette)
-        .foregroundStyle(.black, verdict.level == .good ? .green : verdict.level == .warn ? .orange : .red)
-      VStack(alignment: .leading, spacing: 1) {
-        Text(verdict.title).font(.headline)
-        if !verdict.text.isEmpty { Text(verdict.text).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
-      }
-    }
-    .padding(.vertical, 9)
-    .padding(.leading, 12)
-    .padding(.trailing, 18)
-    .glassCard(cornerRadius: 18)
-    .accessibilityElement(children: .combine)
   }
 }
 
