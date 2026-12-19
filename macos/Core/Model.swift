@@ -100,11 +100,52 @@ struct Network: Identifiable, Equatable, Sendable {
   /// 干扰权重（0–1）：压在主信道上的最伤
   var weight: Double = 0
   var onPrimary = false
+  var how: Interference?
+  /// 影响可能有多大：不小于 0，越大越严重
+  var score: Double = 0
   /// 我的路由器自己的附属信号（Mesh 回程、管理用等），不单独显示
   var shadow = false
 
   var isOpen: Bool { sec == "开放" }
   var quality: Quality { Quality(rssi: rssi) }
+  var impact: Impact { score >= 0.4 ? .high : score >= 0.2 ? .medium : .low }
+}
+
+/// 同信道的网络是怎么干扰我的
+enum Interference: String, Codable, Sendable {
+  /// 听得懂对方，要轮流发
+  case wait
+  /// 只压住我的副信道，逼我用更窄的带宽
+  case part
+  /// 频率错开一点（只有 2.4 GHz 会这样），听起来就是噪声
+  case noise
+  var short: String {
+    switch self {
+    case .wait: "要排队轮流发"
+    case .part: "占你一段带宽"
+    case .noise: "像噪声"
+    }
+  }
+  var text: String {
+    switch self {
+    case .wait: "和你轮流发，它忙时你要等"
+    case .part: "占住你一部分带宽，它忙时你的路变窄"
+    case .noise: "频率和你错开一点，听起来像噪声"
+    }
+  }
+}
+
+enum Impact: Int, Sendable {
+  case low, medium, high
+  var word: String { ["较小", "中等", "较大"][rawValue] }
+}
+
+/// 到路由器的一次延迟测量
+struct LinkSample: Equatable, Sendable {
+  /// 毫秒；nil 表示没有回来
+  var ms: Double?
+  /// 当时正在扫描：网卡离开了当前信道，这个读数不算数
+  var scan = false
 }
 
 struct Connection: Equatable, Sendable {

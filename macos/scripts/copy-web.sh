@@ -11,7 +11,7 @@ fi
 rm -rf "$OUT"
 mkdir -p "$OUT/src" "$OUT/$THREE/build" "$OUT/$THREE/examples/jsm"
 cp "$ROOT/index.html" "$OUT/"
-cp "$ROOT"/src/{main,data,source,native,live,sim}.js "$ROOT/src/styles.css" "$OUT/src/"
+cp "$ROOT"/src/{main,data,source,native,live,sim,air,link}.js "$ROOT/src/styles.css" "$OUT/src/"
 cp "$ROOT/$THREE/LICENSE" "$OUT/$THREE/"
 cp "$ROOT/$THREE"/build/three.{module,core}.js "$OUT/$THREE/build/"
 for f in controls/OrbitControls postprocessing/{EffectComposer,RenderPass,UnrealBloomPass,OutputPass,ShaderPass,MaskPass,Pass} shaders/{CopyShader,LuminosityHighPassShader,OutputShader}; do

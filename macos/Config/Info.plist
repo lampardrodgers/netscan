@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>用来测量这台 Mac 到你的路由器的延迟，判断信道有没有被别人影响。NetScan 只和路由器通信，不会访问其他设备。</string>
 	<key>NSLocationUsageDescription</key>
 	<string>macOS 要求定位权限才能读取周围 WiFi 的名称。NetScan 不会获取或上传你的位置。</string>
 	<key>NSLocationWhenInUseUsageDescription</key>

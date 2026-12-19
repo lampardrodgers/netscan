@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <meta name="theme-color" content="#0b0b0d">
 <title>NetScan · WiFi 环境扫描</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2364d2ff' stroke-width='2.6' stroke-linecap='round'%3E%3Cpath d='M3.5 9.5a12.5 12.5 0 0 1 17 0M6.8 13a8 8 0 0 1 10.4 0'/%3E%3Ccircle cx='12' cy='17.2' r='1.5' fill='%2364d2ff'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cdefs%3E%3CradialGradient id='a' cx='.12' cy='.14' r='.62'%3E%3Cstop stop-color='%23ff5fa8'/%3E%3Cstop offset='1' stop-color='%23ff5fa8' stop-opacity='0'/%3E%3C/radialGradient%3E%3CradialGradient id='b' cx='.9' cy='.12' r='.62'%3E%3Cstop stop-color='%237b4dff'/%3E%3Cstop offset='1' stop-color='%237b4dff' stop-opacity='0'/%3E%3C/radialGradient%3E%3CradialGradient id='c' cx='.12' cy='.9' r='.62'%3E%3Cstop stop-color='%231f8bff'/%3E%3Cstop offset='1' stop-color='%231f8bff' stop-opacity='0'/%3E%3C/radialGradient%3E%3CradialGradient id='d' cx='.9' cy='.9' r='.62'%3E%3Cstop stop-color='%2320e0c0'/%3E%3Cstop offset='1' stop-color='%2320e0c0' stop-opacity='0'/%3E%3C/radialGradient%3E%3C/defs%3E%3Crect width='24' height='24' rx='5.5' fill='%235f6cff'/%3E%3Crect width='24' height='24' rx='5.5' fill='url(%23a)'/%3E%3Crect width='24' height='24' rx='5.5' fill='url(%23b)'/%3E%3Crect width='24' height='24' rx='5.5' fill='url(%23c)'/%3E%3Crect width='24' height='24' rx='5.5' fill='url(%23d)'/%3E%3Cg fill='none' stroke='%23fff' stroke-width='2.5' stroke-linecap='round'%3E%3Cpath d='M4.6 10.2a10.6 10.6 0 0 1 14.8 0M7.8 13.7a6 6 0 0 1 8.4 0'/%3E%3C/g%3E%3Ccircle cx='12' cy='17.6' r='1.7' fill='%23fff'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="./src/styles.css">
 <script type="importmap">
 {
@@ -42,6 +42,7 @@
       <div><span>信噪比</span><b id="vSnr">--</b><i>dB</i></div>
       <div><span>速率</span><b id="vRate">--</b><i>Mbps</i></div>
       <div><span>噪声</span><b id="vNoise">--</b><i>dBm</i></div>
+      <div><span>延迟</span><b id="vMs">--</b><i>ms</i></div>
     </div>
   </div>
   <button id="authHint" hidden>网络名称被系统隐藏 · 点这里授权显示</button>
@@ -69,10 +70,14 @@
     <div><span>环境噪声</span><b id="cNoise">--</b><i>dBm</i></div>
   </div>
   <canvas id="spark" width="440" height="84" aria-label="最近 30 秒信号强度"></canvas>
+  <h3>到路由器的延迟</h3>
+  <div class="lk" title="每秒测一次。扫描时的读数不算在内"><b id="lMs">--</b><i>ms</i><span id="lTag"></span></div>
+  <canvas id="lChart" width="440" height="72" aria-label="最近 60 秒到路由器的延迟"></canvas>
+  <p id="lText" class="lk-text"></p>
 </aside>
 
 <aside id="right" class="panel">
-  <h3>和你抢信道的网络</h3>
+  <h3>谁可能在影响你</h3>
   <ol id="intList"></ol>
   <h3 id="blkTitle">信道拥挤度</h3>
   <div id="blocks"></div>
@@ -110,6 +115,13 @@
   <div class="hint" id="hint"></div>
 </div>
 
+<!-- 干扰演示的时间条：网页版和 macOS App 共用 -->
+<section id="air" aria-label="同信道的网络怎么轮流占用" hidden>
+  <div class="air-head"><b id="airNow"></b><span>模拟演示，不是抓到的真实数据</span></div>
+  <button id="airClose" aria-label="停止演示" title="停止演示">×</button>
+  <canvas id="airStrip"></canvas>
+</section>
+
 <nav id="dock">
   <div class="seg" id="modes">
     <button data-mode="strength" class="on">强度</button>
@@ -126,8 +138,19 @@
     <button id="onlyInt" class="toggle">只看抢信道</button>
     <button id="rowsBtn" class="toggle" title="把各频段前后排成两排">双排</button>
     <button id="lblBtn" class="toggle" title="切换网络名称标签：自动 / 只显示我的 / 全部隐藏（隐藏的点一下网络就显示）">标签·自动</button>
+    <button id="helpBtn" popovertarget="help">帮助</button>
   </div>
 </nav>
+
+<section id="help" popover aria-label="帮助">
+  <h2>哪些数据是真实的</h2>
+  <dl>
+    <dt>实测</dt><dd>网络、信号强度、到路由器的延迟</dd>
+    <dt>推算</dt><dd>谁可能在影响你、各信道有多挤</dd>
+    <dt>模拟</dt><dd>下面的干扰演示：同信道的网络怎么排队、撞车</dd>
+  </dl>
+  <button id="airGo">演示干扰原理（模拟）</button>
+</section>
 
 <script type="module" src="./src/main.js"></script>
 </body>

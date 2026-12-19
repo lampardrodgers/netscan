@@ -1,7 +1,8 @@
 // 总览页：把连接状态、信噪比趋势、链路质量、信道拥挤程度和走动采点的信号地图放在一页里。
 // 数据和 3D 视图用同一个来源（source.js），这个页面是独立的，不改动 index.html / main.js。
-import { BANDS, norm, quality, blocks, verdict, overlapFrac } from './data.js';
+import { BANDS, norm, quality, blocks, verdict, overlapFrac, rivals, impact, IMPACT, HOW, linkHealth } from './data.js';
 import { createSource } from './source.js';
+import { createLink } from './link.js';
 
 const $ = (s) => document.querySelector(s);
 // 网络名是别人起的，可能带任何字符，写进页面前一律转义
@@ -15,8 +16,7 @@ const HIST = 120; // 趋势图保留最近 120 秒
 
 const src = await createSource(40);
 const state = { band: null, layer: 'sig', view: 'tilt', hover: {} };
-const snrHist = [], linkHist = []; // 每秒一格；没有读数的格子是 null
-let linkOk = false, gateway = null;
+const snrHist = [], link = createLink(src, HIST); // 每秒一格；没有读数的格子是 null
 
 // ---------- 提示框 ----------
 const tip = $('#tip');
@@ -59,6 +59,7 @@ function lineChart(key, el, vals, o) {
   const x = (i) => pl + (i / (HIST - 1)) * iw, y = (v) => pt + (1 - clamp((v - o.lo) / (o.hi - o.lo))) * ih;
   let d = '', area = '', pen = false, first = null, last = null;
   vals.forEach((v, i) => {
+    if (v === undefined) return; // 正在扫描，读数不算，线直接连过去
     if (v == null) { if (pen) area += `L${x(i - 1).toFixed(1)} ${pt + ih}Z`; pen = false; return; }
     d += `${pen ? 'L' : 'M'}${x(i).toFixed(1)} ${y(v).toFixed(1)}`;
     area += pen ? `L${x(i).toFixed(1)} ${y(v).toFixed(1)}` : `M${x(i).toFixed(1)} ${pt + ih}L${x(i).toFixed(1)} ${y(v).toFixed(1)}`;
@@ -94,9 +95,9 @@ function renderSnr() {
 }
 
 function renderLink() {
-  const vals = padded(linkHist.map((s) => s.ms)), stamped = padded(linkHist.map((s) => (s.ms == null ? true : false)));
+  const list = link.samples, vals = padded(list.map((s) => (s.scan ? undefined : s.ms))), stamped = padded(list.map((s) => s.ms == null && !s.scan));
   const lost = stamped.map((v, i) => (v === true ? i : -1)).filter((i) => i >= 0);
-  const win = linkHist.slice(-60), ok = win.filter((s) => s.ms != null).map((s) => s.ms);
+  const win = list.filter((s) => !s.scan).slice(-60), ok = win.filter((s) => s.ms != null).map((s) => s.ms);
   const sorted = [...ok].sort((a, b) => a - b), med = sorted.length ? sorted[sorted.length >> 1] : null;
   let jit = null;
   if (ok.length > 2) { jit = 0; for (let i = 1; i < ok.length; i++) jit += Math.abs(ok[i] - ok[i - 1]); jit /= ok.length - 1; }
@@ -105,7 +106,11 @@ function renderLink() {
   set('#lMs', med, med != null && med < 10 ? 1 : 0, med == null ? '' : med < 20 ? COL.good : med < 60 ? COL.warn : COL.bad);
   set('#lJit', jit, jit != null && jit < 10 ? 1 : 0, jit == null ? '' : jit < 8 ? COL.good : jit < 25 ? COL.warn : COL.bad);
   set('#lLoss', loss, loss != null && loss > 0 && loss < 10 ? 1 : 0, loss == null ? '' : loss === 0 ? COL.good : loss < 2 ? COL.warn : COL.bad);
-  $('#linkNote').textContent = !src.live ? '模拟数据' : !linkOk ? '这台设备上测不了' : gateway ? `每秒 ping 路由器 ${gateway}` : '正在找路由器…';
+  $('#linkNote').textContent = !src.live ? '模拟数据' : !link.ok ? '这台设备上测不了' : link.gateway ? `每秒 ping 路由器 ${link.gateway}` : '正在找路由器…';
+  const h = linkHealth(list, src.aps, src.conn ? src.conn.rssi : -60);
+  $('#lTag').textContent = src.me && link.ok ? h.title : '';
+  $('#lTag').style.color = { steady: COL.good, some: COL.warn, bad: COL.bad }[h.state] || '';
+  $('#lText').textContent = src.me && link.ok ? h.text : '';
   const top = Math.max(20, ...ok) * 1.25, step = top > 120 ? 100 : top > 50 ? 50 : top > 24 ? 20 : 10;
   const ticks = []; for (let t = 0; t <= top; t += step) ticks.push(t);
   lineChart('link', $('#linkChart'), vals, { lo: 0, hi: top, ticks, color: '#9fb4ff', title: '到路由器的延迟', lost, fmt: (v) => `${v < 10 ? v.toFixed(1) : v.toFixed(0)} ms` });
@@ -207,9 +212,9 @@ function renderHumps() {
 }
 
 function renderInts() {
-  const ints = src.aps.filter((a) => a.role === 'int' && !a.shadow).sort((p, q) => q.rssi - p.rssi);
+  const ints = rivals(src.aps);
   $('#ints').innerHTML = ints.length
-    ? ints.slice(0, 6).map((a) => `<div class="row"><i></i><b>${esc(a.ssid)}</b><span>信道 ${a.ch}</span><span>${Math.round(a.rssi)} dBm</span><span>重叠 ${Math.round((a.overlap || 0) * 100)}%</span></div>`).join('')
+    ? ints.slice(0, 6).map((a) => `<div class="row" title="按信号强弱和重叠推算：${HOW[a.how]}"><i></i><b>${esc(a.ssid)}</b><span>信道 ${a.ch}</span><span>${Math.round(a.rssi)} dBm</span><span class="i${impact(a)}">影响${IMPACT[impact(a)]}</span></div>`).join('')
     : '<div class="none">没有，你的信道很干净。</div>';
 }
 
@@ -334,7 +339,7 @@ for (const key of ['snr', 'link']) {
     const i = Math.round(clamp((e.clientX - el.getBoundingClientRect().left - c.pl) / c.iw) * (HIST - 1));
     state.hover[key] = i;
     const v = c.vals[i], ago = HIST - 1 - i;
-    showTip(`<b>${v == null ? (key === 'link' && linkHist.length > ago ? '这一次没回来' : '没有数据') : c.fmt(v)}</b><br>${ago ? ago + ' 秒前' : '现在'}`, e.clientX, e.clientY);
+    showTip(`<b>${v === undefined ? '正在扫描，不算数' : v == null ? (key === 'link' && link.samples.length > ago ? '这一次没回来' : '没有数据') : c.fmt(v)}</b><br>${ago ? ago + ' 秒前' : '现在'}`, e.clientX, e.clientY);
     key === 'snr' ? renderSnr() : renderLink();
   });
   el.addEventListener('pointerleave', () => { state.hover[key] = null; hideTip(); key === 'snr' ? renderSnr() : renderLink(); });
@@ -365,29 +370,15 @@ $('#bandSeg').addEventListener('click', (e) => {
 });
 
 // ---------- 数据节拍 ----------
-async function pollLink() {
-  if (!src.live) { // 模拟数据源：造一条看起来合理的延迟曲线
-    const t = linkHist.length;
-    linkHist.push({ ms: t % 47 === 46 ? null : 3.2 + 1.4 * Math.sin(t * 0.21) + (t % 13 === 0 ? 9 : 0) + Math.random() * 1.2 });
-    return;
-  }
-  try {
-    const r = await fetch('/api/link', { cache: 'no-store' }).then((x) => x.json());
-    linkOk = !!r.ok; gateway = r.gateway;
-    linkHist.length = 0;
-    linkHist.push(...r.samples);
-  } catch { linkOk = false; }
-}
 function tick() {
   if (!src.live) for (let i = 0; i < 4; i++) src.step(); // 模拟数据要自己往前走
   snrHist.push(src.me && src.conn ? src.conn.snr : null);
   if (snrHist.length > HIST) snrHist.shift();
-  if (linkHist.length > HIST) linkHist.splice(0, linkHist.length - HIST);
   for (const a of src.aps) a.sm = a.sm == null ? a.rssi : a.sm + (a.rssi - a.sm) * 0.5;
   renderConn(); renderSnr(); renderLink(); renderBandSeg(); renderBars(); renderHumps(); renderInts();
 }
 renderMap();
-await pollLink();
+await link.poll();
 tick();
-setInterval(async () => { await pollLink(); tick(); }, 1000);
+setInterval(async () => { await link.poll(); tick(); }, 1000);
 addEventListener('resize', () => { renderSnr(); renderLink(); renderBars(); renderHumps(); });

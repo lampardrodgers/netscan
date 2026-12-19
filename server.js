@@ -52,7 +52,10 @@ function poll() {
     }
     lastAuth = iface.data.auth;
   }
-  if (scan && scan.at > state.scanAt) { state.networks = scan.data.networks; state.scanAt = scan.at; state.error = null; }
+  if (scan && scan.at > state.scanAt) {
+    state.networks = scan.data.networks; state.scanAt = scan.at; state.error = null;
+    markScan(scan.at);
+  }
   if (err && err.at > errorAt && err.at > state.scanAt) { errorAt = err.at; state.error = err.data.message; }
   // 没有 WiFi 网卡时代理只写 error.json，所以两个文件都算心跳
   for (const f of [iface, err]) if (f && f.at > beatAt) { beatAt = f.at; agentPid = f.data.pid || agentPid; }
@@ -86,6 +89,10 @@ for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => process.exit(0));
 
 // ---------- 链路质量（总览页用）：每秒 ping 一次默认网关，记下延迟和丢包 ----------
 // 只在有页面来取 /api/link 时才跑，没人看就停。
+const SCAN_MS = 3000; // 一次扫描实测约 1.5 秒，留点余量
+function markScan(end) {
+  for (const s of link.samples) if (s.t > end - SCAN_MS && s.t < end + 300) s.scan = true; // 扫描时网卡离开了当前信道，这时的延迟不算数
+}
 const link = { gateway: null, gatewayAt: 0, samples: [], wantUntil: 0, busy: false };
 setInterval(() => {
   const now = Date.now();
@@ -105,7 +112,7 @@ setInterval(() => {
   execFile('/sbin/ping', ['-n', '-c', '1', '-W', '1000', link.gateway], { timeout: 2500 }, (err, out) => {
     link.busy = false;
     const m = /time[=<]([\d.]+)\s*ms/.exec(out || '');
-    link.samples.push({ t: now, ms: m ? Number(m[1]) : null }); // null = 这一次没回来
+    link.samples.push({ t: now, ms: m ? Number(m[1]) : null, scan: now < state.scanAt + 300 }); // null = 这一次没回来
     if (link.samples.length > 120) link.samples.shift();
   });
 }, 1000);

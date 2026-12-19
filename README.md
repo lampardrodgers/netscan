@@ -21,6 +21,10 @@
   - 自动评估当前连接健康分，实时监控信号强度（RSSI）、信噪比（SNR）、协商速率、环境噪声及近 30 秒信号趋势。
   - 列出与当前网络抢信道的干扰源，统计各信道拥挤度，给出更空闲的信道建议。
   - 解析路由器信标中的 BSS Load（IE 11），展示路由器广播的接入设备数（视路由器支持情况）。
+- **谁在影响你**
+  - 每秒测一次到路由器的延迟，判断现在有没有受到影响；自己扫描时的读数会排除。这一项是实测。
+  - 按可能的影响大小给抢信道的网络排名。这一项是推算。
+  - 想了解干扰是怎么发生的，可以打开模拟演示：App 在菜单栏「帮助」里，网页版在底部「帮助」里。演示里谁在发、谁撞车都是模拟的，不是抓包得到的真实数据。
 - **灵活筛选与交互**
   - 按频段（全部 / 2.4G / 5G / 6G）筛选、仅看抢信道网络、双排显示、标签显示模式切换。
   - 默认监听 `0.0.0.0:8211`，同一局域网内的手机或平板可直接打开查看。
@@ -55,6 +59,7 @@ xcodebuild -project NetScan.xcodeproj -scheme NetScan -derivedDataPath build tes
 
 - 整窗毛玻璃，三维画面铺满窗口，面板浮在上面。点任意网络，详情从底部弹出；点关闭按钮、点别的地方或按 `Esc` 都能关掉。
 - 首次启动会请求定位权限，允许后才能显示网络名称。
+- 首次测延迟时系统会询问是否允许访问本地网络，NetScan 只和你的路由器通信。不允许也能用，只是看不到延迟。
 - 默认使用本地临时签名，每次改代码重编后要重新授权；在 `macos/Config/` 新建 `Signing.local.xcconfig` 写上自己的证书即可一直保留授权，写法见 `Signing.xcconfig`。
 - 快捷键：`⌘1`–`⌘5` 切换视图，`⌘0` 重置视角，`⌘R` 立即扫描，`⌃⌘S` 显示或隐藏侧边栏；“显示”菜单里可以切到演示数据。
 - 改了 `src/data.js` 的算法，要同步改 `macos/Core/Analysis.swift`，再运行 `node macos/scripts/make-fixtures.mjs` 更新对照数据并跑测试。
@@ -119,13 +124,15 @@ netscan/
 │   ├── App/            # 扫描引擎、SwiftUI 界面、三维画面容器
 │   ├── Tests/          # 单元测试与网页版算法的对照数据
 │   └── Config/         # 签名、权限声明
-├── server.js           # Node.js 本地服务与 /api/scan、/api/authorize 接口
+├── server.js           # Node.js 本地服务与 /api/scan、/api/link、/api/authorize 接口
 ├── agent/
 │   ├── scan.swift      # macOS CoreWLAN + CoreLocation 扫描代理源码
 │   └── build.sh        # 编译并打包 NetScanAgent.app 的脚本
 └── src/
     ├── main.js         # Three.js 三维渲染与交互主逻辑
     ├── data.js         # 频段、信道拥挤度、干扰重叠与健康分算法
+    ├── air.js          # 干扰演示的排队动画和时间条
+    ├── link.js         # 取到路由器的延迟（/api/link，模拟数据时自己生成）
     ├── source.js       # 数据源选择（App 内由 App 提供；网页版实时扫描优先，自动回退模拟数据）
     ├── native.js       # 对接 macOS App 推送的数据
     ├── live.js         # 对接本地 /api/scan 实时数据

@@ -39,7 +39,9 @@ final class ViewOptions {
     }
   }
 
-  var mode = Mode.strength
+  var mode = Mode.strength { didSet { if mode != .radar { showsAir = false } } }
+  /// 帮助菜单里的干扰演示：在星图里模拟同信道的网络怎么轮流占用
+  private(set) var showsAir = false
   var band: Band?
   var onlyInterfering = false
   var twoRows = false
@@ -49,6 +51,14 @@ final class ViewOptions {
   var selection: Network.ID?
   var showsSidebar = UserDefaults.standard.object(forKey: "showsSidebar") as? Bool ?? true {
     didSet { UserDefaults.standard.set(showsSidebar, forKey: "showsSidebar") }
+  }
+
+  func setAir(_ on: Bool, me: Network?) {
+    if on {
+      mode = .radar
+      if let me, band != nil, band != me.band { band = nil } // 我的频段得看得见
+    }
+    showsAir = on
   }
 
   func shows(_ n: Network) -> Bool {
@@ -79,6 +89,7 @@ final class SceneController: NSObject {
     webView.setValue(false, forKey: "drawsBackground") // 网页底色透明，露出窗口的毛玻璃（没有公开接口，只能这样设）
     #if DEBUG
     webView.isInspectable = true
+    if ScanStore.runsInBackground { webView.setValue(false, forKey: "windowOcclusionDetectionEnabled") }
     #endif
     webView.load(URLRequest(url: URL(string: "\(BundleSchemeHandler.scheme)://app/index.html")!))
     store.onUpdate = { [weak self] in self?.pushData() }
@@ -91,10 +102,10 @@ final class SceneController: NSObject {
 
   private struct Payload: Encodable {
     struct Net: Encodable {
-      let id, ssid, band, role: String
+      let id, ssid, band, role, how: String
       let named, shadow: Bool
       let ch, w, f, rssi: Int
-      let overlap, weight: Double
+      let overlap, weight, score: Double
     }
     struct Block: Encodable { let label: String; let f, w: Int; let best, current: Bool }
     let country: String?
@@ -108,25 +119,26 @@ final class SceneController: NSObject {
     guard isListening, s.lastScan != nil else { return } // 等第一次扫描结果，画面要靠它决定画哪些频段
     let payload = Payload(
       country: s.country, me: s.meID,
-      networks: s.networks.map { .init(id: $0.id, ssid: $0.ssid, band: $0.band.rawValue, role: $0.role.rawValue, named: $0.named, shadow: $0.shadow, ch: $0.ch, w: $0.width, f: $0.freq, rssi: $0.rssi, overlap: $0.overlap, weight: $0.weight) },
+      networks: s.networks.map { .init(id: $0.id, ssid: $0.ssid, band: $0.band.rawValue, role: $0.role.rawValue, how: $0.how?.rawValue ?? "", named: $0.named, shadow: $0.shadow, ch: $0.ch, w: $0.width, f: $0.freq, rssi: $0.rssi, overlap: $0.overlap, weight: $0.weight, score: $0.score) },
       blocks: s.blocks.map { .init(label: $0.label, f: $0.freq, w: $0.width, best: $0.isBest, current: $0.isCurrent) })
     run("window.netscanView.push", payload)
   }
 
   private struct Inset: Encodable { let l, t, b: Double }
-  private struct Options: Encodable { let inset: Inset; let mode, band, labels: String; let onlyInt, paused: Bool; let rows: Int; let sel: String? }
+  private struct Options: Encodable { let inset: Inset; let mode, band, labels: String; let onlyInt, paused, air: Bool; let airBottom: Double; let rows: Int; let sel: String? }
 
   private func pushOptions() {
     guard isLoaded else { return }
     let o = options, list = o.mode == .list
-    let inset = Inset(l: o.showsSidebar ? ContentView.sidebarWidth + ContentView.gap : 0, t: 52, b: o.selection != nil ? 172 : o.mode == .radar ? 96 : 58) // 被玻璃面板挡住的边
-    let value = Options(inset: inset, mode: list ? "" : o.mode.rawValue, band: o.band?.rawValue ?? "all", labels: o.labels.rawValue, onlyInt: o.onlyInterfering, paused: list, rows: o.twoRows ? 2 : 1, sel: o.selection)
+    let bottom = o.selection != nil ? 172.0 : o.mode == .radar ? 96 : 58
+    let inset = Inset(l: o.showsSidebar ? ContentView.sidebarWidth + ContentView.gap : 0, t: 52, b: o.showsAir ? bottom + 84 : bottom) // 被玻璃面板挡住的边
+    let value = Options(inset: inset, mode: list ? "" : o.mode.rawValue, band: o.band?.rawValue ?? "all", labels: o.labels.rawValue, onlyInt: o.onlyInterfering, paused: list, air: o.showsAir, airBottom: o.selection != nil ? 184 : 62, rows: o.twoRows ? 2 : 1, sel: o.selection)
     run("window.netscanView.set", value)
   }
 
   private func observeOptions() {
     withObservationTracking {
-      _ = (options.mode, options.band, options.labels, options.onlyInterfering, options.twoRows, options.selection, options.showsSidebar)
+      _ = (options.mode, options.band, options.labels, options.onlyInterfering, options.twoRows, options.selection, options.showsSidebar, options.showsAir)
     } onChange: { [weak self] in
       Task { @MainActor in
         self?.pushOptions()
@@ -158,7 +170,9 @@ final class SceneController: NSObject {
       pushOptions()
       #if DEBUG
       NSLog("3D 场景已载入")
+      if UserDefaults.standard.bool(forKey: "pick") { options.selection = store.state.interfering.first?.id } // 启动参数 -pick YES：直接点开影响最大的网络
       #endif
+    case "airOff": options.setAir(false, me: nil) // 点了时间条上的 ×
     case "select":
       let id = m["id"] as? String
       if options.selection != id { options.selection = id }

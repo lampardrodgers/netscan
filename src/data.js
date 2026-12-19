@@ -61,11 +61,42 @@ export function assignRoles(aps, me) {
     const primary = role === 'int' ? shareOf(a, BANDS[me.band].cf(me.ch), 20) : 0;
     a.onPrimary = primary >= 0.5;
     a.weight = Math.max(a.overlap, primary);
+    // 怎么干扰：wait 听得懂对方，要轮流发；part 只压住我的副信道，逼我用更窄的带宽；noise 频率错开一点（只有 2.4 GHz 会这样），听起来就是噪声
+    a.how = role !== 'int' ? '' : me.band === '2.4' && a.ch !== me.ch ? 'noise' : primary >= 0.5 ? 'wait' : 'part';
+    // 影响可能有多大：信号 × 压住的比例；路由器报了占用率的，再按忙闲加减
+    a.score = role !== 'int' ? 0 : norm(a.rssi) * a.weight * (a.util == null ? 1 : 0.6 + 0.008 * a.util);
     a.connected = a === me;
     // 和我同一信道、没有名字的“同机网络”是路由器自己的附属信号（Mesh 回程、管理用等），并进我的网络里，不单独显示
     a.shadow = role === 'sib' && !a.named && a.band === me.band && a.ch === me.ch;
   }
   return changed;
+}
+
+// ---------- 谁在影响我、影响了多少 ----------
+export const impact = (a) => (a.score >= 0.4 ? 2 : a.score >= 0.2 ? 1 : 0);
+export const IMPACT = ['较小', '中等', '较大'];
+export const HOW = { wait: '和你轮流发，它忙时你要等', part: '占住你一部分带宽，它忙时你的路变窄', noise: '频率和你错开一点，听起来像噪声' };
+export const rivals = (aps) => aps.filter((a) => a.role === 'int').sort((p, q) => q.score - p.score || (p.id < q.id ? -1 : 1));
+
+// 根据到路由器的延迟判断“现在有没有受影响”。samples：每秒一个 { ms（null = 没回来）, scan（当时正在扫描） }。
+// 扫描时网卡会离开当前信道，延迟能冲到上百毫秒，那是我们自己造成的，要排除。
+export function linkHealth(samples, aps, rssi) {
+  const use = samples.filter((s) => !s.scan).slice(-60), ok = use.filter((s) => s.ms != null).map((s) => s.ms).sort((p, q) => p - q);
+  const h = { state: 'wait', base: null, slow: 0, count: use.length, title: '正在测…', text: '' };
+  if (use.length < 15) return h;
+  if (!ok.length) return { ...h, state: 'none', title: '测不到', text: '路由器没有回应，可能是它关闭了 ping。' };
+  h.base = ok[Math.floor((ok.length - 1) / 4)]; // 平时的延迟：取靠前四分之一处，不会被一阵阵的变慢带偏
+  const limit = h.base + Math.max(4, h.base);
+  h.slow = use.filter((s) => s.ms == null || s.ms > limit).length;
+  const rate = h.slow / use.length;
+  h.state = rate >= 0.3 || h.base >= 40 ? 'bad' : rate >= 0.08 ? 'some' : 'steady';
+  h.title = { steady: '平稳', some: '偶尔变慢', bad: '明显变慢' }[h.state];
+  const top = rivals(aps)[0];
+  h.text = h.state === 'steady' ? '现在没有受到明显影响。'
+    : rssi < -75 ? '信号偏弱，更可能是离路由器太远。'
+    : top && impact(top) > 0 ? `可能和“${top.ssid}”抢信道有关。`
+    : '附近没有明显抢信道的网络，更可能是路由器忙，或者电脑在省电。';
+  return h;
 }
 
 export function guessType(ssid) {

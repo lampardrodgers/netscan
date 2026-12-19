@@ -1,5 +1,5 @@
 // 实时数据源：轮询本地服务的 /api/scan，把 macOS 扫描代理的结果整理成和模拟数据源一样的结构。
-import { centerFreq, assignRoles, guessType, healthScore } from './data.js';
+import { centerFreq, assignRoles, guessType, healthScore, impact } from './data.js';
 
 const HIST_EVERY = 12; // 频谱历史每 12 次采样（3 秒）才往后推一格：扫描约 10 秒一次，窗口太短就只能看到平的
 const STALE_MS = 30000; // 一次扫描漏掉某个网络很常见，30 秒没再出现才移除
@@ -141,7 +141,7 @@ export async function createLive(T) {
     for (const a of added) src.on.add?.(a);
     // 模型不用重建、但详情面板上的内容变了
     for (const a of src.aps) {
-      const sig = [a.ch, a.sec, a.gen, a.sta, a.util, a.type, a.overlap, a.onPrimary].join('|');
+      const sig = [a.ch, a.sec, a.gen, a.sta, a.util, a.type, a.overlap, a.onPrimary, a.how, impact(a)].join('|');
       if (a.sig !== undefined && a.sig !== sig) src.on.info?.(a);
       a.sig = sig;
     }

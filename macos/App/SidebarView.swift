@@ -12,7 +12,8 @@ struct SidebarView: View {
         section("当前连接") {
           if let me = s.me { connection(me, s) } else if s.lastScan != nil { VerdictRow(verdict: s.verdict) }
         }
-        section("和你抢信道的网络") {
+        if s.me != nil { section("到路由器的延迟") { link } }
+        section("谁可能在影响你") {
           if s.interfering.isEmpty {
             Text(s.me == nil ? "—" : "没有，你的信道很干净").foregroundStyle(.secondary)
           }
@@ -67,6 +68,26 @@ struct SidebarView: View {
     SignalChart(samples: store.signal).frame(height: 64)
   }
 
+  @ViewBuilder private var link: some View {
+    let h = store.health, tint: Color = h.state == .steady ? .green : h.state == .flaky ? .orange : h.state == .bad ? .red : .secondary
+    if store.linkBlocked {
+      Text("要测延迟，请允许 NetScan 访问本地网络。").font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      Button("打开系统设置") { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork")!) }
+    } else {
+      HStack(alignment: .firstTextBaseline, spacing: 3) {
+        if let ms = store.link.last(where: { !$0.sample.scan && $0.sample.ms != nil })?.sample.ms {
+          Text(ms, format: .number.precision(.fractionLength(ms < 10 ? 1 : 0))).font(.system(.title3, design: .rounded).weight(.semibold)).monospacedDigit()
+          Text("ms").font(.caption).foregroundStyle(.secondary)
+        }
+        Spacer()
+        Text(h.title).font(.callout.weight(.semibold)).foregroundStyle(tint)
+      }
+      .help("每秒测一次。自己扫描时的读数不算在内")
+      LinkChart(points: store.link).frame(height: 52)
+      if !h.text.isEmpty { Text(h.text).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+    }
+  }
+
   private func stat(_ title: String, _ value: Int, _ unit: String) -> some View {
     VStack(alignment: .leading, spacing: 1) {
       Text(title).font(.caption).foregroundStyle(.secondary)
@@ -83,13 +104,14 @@ struct SidebarView: View {
       HStack {
         Text(n.ssid).lineLimit(1)
         Spacer()
-        Text("\(n.quality.word) \(n.rssi)").foregroundStyle(.secondary).monospacedDigit()
+        Text("\(n.rssi) dBm").foregroundStyle(.secondary).monospacedDigit()
+        Text("影响\(n.impact.word)").foregroundStyle(n.impact == .high ? Color.interference : n.impact == .medium ? .orange : .secondary)
       }
       .font(.callout)
-      ProgressView(value: Analysis.norm(n.rssi) * n.weight).tint(.interference)
+      ProgressView(value: min(1, n.score)).tint(.interference)
     }
     .contentShape(Rectangle())
-    .help("条越长，对你的影响越大")
+    .help("条越长，可能的影响越大（按信号强弱和重叠推算）\n\(n.how?.text ?? "")")
   }
 
   /// ProgressView 和 Gauge 的中性色会被系统混得比底槽还暗，看不出长短，所以这里自己画
@@ -156,5 +178,25 @@ private struct SignalChart: View {
     }
     .chartPlotStyle { $0.clipped() } // 刚滑出 60 秒的那一点别画到框外
     .accessibilityLabel("最近 60 秒信号强度")
+  }
+}
+
+/// 最近 60 秒到路由器的延迟：柱子突然变高就是那一下变慢了，红色是没有回来
+private struct LinkChart: View {
+  let points: [ScanStore.LinkPoint]
+
+  var body: some View {
+    let valid = points.filter { !$0.sample.scan }, now = points.last?.time ?? .now
+    let top = max(15, (valid.suffix(60).compactMap(\.sample.ms).max() ?? 0) * 1.1)
+    Chart(valid) { p in
+      BarMark(x: .value("时间", p.time), y: .value("延迟", p.sample.ms ?? top), width: 2.5)
+        .foregroundStyle(p.sample.ms == nil ? Color.interference : .mine)
+    }
+    .chartXScale(domain: now.addingTimeInterval(-60)...now)
+    .chartYScale(domain: 0...top)
+    .chartXAxis(.hidden)
+    .chartYAxis { AxisMarks(position: .trailing, values: [0, top]) { AxisGridLine(); AxisValueLabel(format: FloatingPointFormatStyle<Double>.number.precision(.fractionLength(0))) } }
+    .chartPlotStyle { $0.clipped() }
+    .accessibilityLabel("最近 60 秒到路由器的延迟")
   }
 }

@@ -12,6 +12,7 @@ struct NetScanApp: App {
     let store = ScanStore(demo: UserDefaults.standard.bool(forKey: "demo")) // 启动参数 -demo YES 可直接看演示数据
     let options = ViewOptions()
     if let m = UserDefaults.standard.string(forKey: "mode").flatMap(ViewOptions.Mode.init) { options.mode = m }
+    if UserDefaults.standard.bool(forKey: "air") { options.setAir(true, me: nil) } // 启动参数 -air YES 直接打开干扰演示
     _store = State(initialValue: store)
     _options = State(initialValue: options)
     _scene = State(initialValue: SceneController(store: store, options: options))
@@ -39,6 +40,9 @@ struct NetScanApp: App {
         Button("立即扫描") { store.scanNow() }.keyboardShortcut("r")
         Toggle("演示数据", isOn: Binding(get: { store.isDemo }, set: { store.setDemo($0); options.selection = nil }))
         Divider()
+      }
+      CommandGroup(replacing: .help) {
+        Button(options.showsAir ? "停止干扰演示" : "演示干扰原理（模拟）") { options.setAir(!options.showsAir, me: store.state.me) }
       }
     }
 

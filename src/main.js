@@ -5,9 +5,11 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
-import { BANDS, norm, quality, blocks, gain, verdict, overlapFrac, ONLY_BLOCK } from './data.js';
+import { BANDS, norm, quality, blocks, gain, verdict, overlapFrac, ONLY_BLOCK, rivals, impact, IMPACT, HOW, linkHealth } from './data.js';
 import { createSource } from './source.js';
 import { isNative, post } from './native.js';
+import { createAir } from './air.js';
+import { createLink } from './link.js';
 
 const T = 40; // 频谱历史切片数
 const STEP = 0.25; // 采样间隔（秒）
@@ -116,18 +118,20 @@ function applyInset() {
 }
 
 // ---------- 贴图与小工具 ----------
+// 直接算像素，不经过画布：WebKit 从画布读回的像素有误差，铺成大片光时会露出彩色小块
 function glowTexture() {
-  const c = document.createElement('canvas');
-  c.width = c.height = 128;
-  const g = c.getContext('2d');
-  const gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
-  gr.addColorStop(0, 'rgba(255,255,255,1)');
-  gr.addColorStop(0.18, 'rgba(255,255,255,.5)');
-  gr.addColorStop(0.5, 'rgba(255,255,255,.07)');
-  gr.addColorStop(1, 'rgba(255,255,255,0)');
-  g.fillStyle = gr;
-  g.fillRect(0, 0, 128, 128);
-  return new THREE.CanvasTexture(c);
+  const n = 128, d = new Uint8Array(n * n * 4).fill(255), stops = [[0, 1], [0.18, 0.5], [0.5, 0.07], [1, 0]];
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    const r = Math.min(1, Math.hypot(x + 0.5 - n / 2, y + 0.5 - n / 2) / (n / 2)), k = Math.max(1, stops.findIndex((s) => r <= s[0]));
+    const [r0, a0] = stops[k - 1], [r1, a1] = stops[k];
+    d[(y * n + x) * 4 + 3] = Math.round(255 * (a0 + ((a1 - a0) * (r - r0)) / (r1 - r0)));
+  }
+  const t = new THREE.DataTexture(d, n, n);
+  t.magFilter = THREE.LinearFilter;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.generateMipmaps = true;
+  t.needsUpdate = true;
+  return t;
 }
 function ringTexture() {
   const c = document.createElement('canvas');
@@ -245,7 +249,7 @@ const MODES = {
 const LABEL_MODES = { auto: '标签·自动', mine: '标签·仅我', none: '标签·隐藏' }; // 自动：要紧的带名字；仅我：只留当前连接；隐藏：全收起。收起的点一下网络就显示
 let savedLabels = 'auto';
 try { savedLabels = localStorage.getItem('netscan.labels') || 'auto'; } catch { /* 无痕模式下读不了，用默认 */ }
-const state = { mode: 'strength', band: 'all', rows: 1, labels: LABEL_MODES[savedLabels] ? savedLabels : 'auto', onlyInt: false, sel: null, hover: null, sort: { k: 'rssi', asc: false } };
+const state = { mode: 'strength', band: 'all', rows: 1, labels: LABEL_MODES[savedLabels] ? savedLabels : 'auto', onlyInt: false, air: false, sel: null, hover: null, sort: { k: 'rssi', asc: false } };
 const vis = (a) => !a.shadow && SHOWN.includes(a.band) && (state.band === 'all' || a.band === state.band) && (!state.onlyInt || a.role === 'mine' || a.role === 'int');
 const v3 = new THREE.Vector3(), p0 = new THREE.Vector3(), p1 = new THREE.Vector3(), p2 = new THREE.Vector3();
 let time = 0;
@@ -567,15 +571,15 @@ anchor(galaxy, '你的设备', 'you', 0, 1.75, 0).block = 90;
 
 // 光球用自己的颜色，带明暗和一圈深色边：叠在一起时也数得清有几个
 const orbMat = (col) => new THREE.ShaderMaterial({
-  uniforms: { uC: { value: new THREE.Color(col) } },
+  uniforms: { uC: { value: new THREE.Color(col) }, uK: { value: 1 } },
   vertexShader: 'varying vec3 vN, vV; void main(){ vec4 p = modelViewMatrix * vec4(position, 1.0); vN = normalMatrix * normal; vV = -p.xyz; gl_Position = projectionMatrix * p; }',
-  fragmentShader: `uniform vec3 uC; varying vec3 vN, vV;
+  fragmentShader: `uniform vec3 uC; uniform float uK; varying vec3 vN, vV;
     void main(){
       vec3 n = normalize(vN);
       float d = max(dot(n, normalize(vV)), 0.0);
       float spec = pow(max(dot(n, normalize(vec3(-0.4, 0.7, 0.6))), 0.0), 18.0);
       vec3 c = uC * (0.4 + 0.65 * d) + vec3(0.45 * spec);
-      gl_FragColor = vec4(mix(uC * 0.07, c, smoothstep(0.12, 0.42, d)), 1.0);
+      gl_FragColor = vec4(mix(uC * 0.07, c, smoothstep(0.12, 0.42, d)) * uK, 1.0);
     }`,
 });
 // 同信道、信号又差不多的网络会落在同一点。沿圆周把它们推开一点，离中心的距离（信号强度）不动；真实信道看地面的弧线
@@ -628,7 +632,7 @@ galaxy.add = (a) => {
     new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: (a.role === 'oth' ? 0.5 : 0.95) * dimK, blending: ADD, depthWrite: false, side: THREE.DoubleSide })));
   arc.position.y = 0.01;
   galaxy.group.add(arc);
-  a.g = { group, orb, halo, hit, stem, foot, arc, pulses, size, dimK, ang, off: null, want: 0, ph: Math.random() * 6 };
+  a.g = { group, orb, halo, hit, stem, foot, arc, pulses, size, dimK, fade: 1, amp: 0, ang, off: null, want: 0, ph: Math.random() * 6 };
   galaxy.linksDirty = true;
 };
 galaxy.remove = (a) => { if (a.g) { drop(a.g.group); drop(a.g.arc); a.g = null; galaxy.linksDirty = true; } };
@@ -674,9 +678,21 @@ function rebuildLinks() {
   flowPos.fill(-9999);
   flowGeo.attributes.color.needsUpdate = true;
 }
+const air = createAir({ THREE, group: galaxy.group, src, vis, ring: RING, glow: GLOW, reduceMotion });
 const bez = (out, a, b, c, t) => { const u = 1 - t; return out.set(u * u * a.x + 2 * u * t * b.x + t * t * c.x, u * u * a.y + 2 * u * t * b.y + t * t * c.y, u * u * a.z + 2 * u * t * b.z + t * t * c.z); };
+function drawLink(l) {
+  p0.copy(l.from.g.group.position);
+  if (l.to) p2.copy(l.to.g.group.position); else p2.set(0, 0.55, 0);
+  p1.addVectors(p0, p2).multiplyScalar(0.5); p1.y += l.lift + p0.distanceTo(p2) * 0.18;
+  const lp = l.line.geometry.attributes.position;
+  for (let i = 0; i <= LSEG; i++) { bez(v3, p0, p1, p2, i / LSEG); lp.setXYZ(i, v3.x, v3.y, v3.z); }
+  lp.needsUpdate = true;
+}
 galaxy.update = (dt) => {
   if (galaxy.linksDirty) rebuildLinks();
+  air.update(dt);
+  sweep.visible = !air.on;
+  belt.material.opacity = air.on ? 0.25 : 1;
   sweepMat.uniforms.uA.value = (time * 1.1) % (Math.PI * 2);
   coreMesh.rotation.y += dt * 0.8; coreMesh.rotation.x += dt * 0.35;
   belt.rotation.y += dt * 0.03;
@@ -695,26 +711,30 @@ galaxy.update = (dt) => {
     g.stem.scale.y = h;
     g.foot.position.y = 0.03 - h;
     g.arc.scale.set(r, r, 1);
-    const hl = a === state.hover || a === state.sel ? 1.4 : 1;
+    const hl = (a === state.hover || a === state.sel ? 1.4 : 1) * (1 + 0.35 * g.amp);
+    g.fade += ((air.on && !air.has(a) ? 0.16 : 1) - g.fade) * Math.min(1, dt * 6); // 演示干扰时，不相干的网络退到后面
+    g.orb.material.uniforms.uK.value = g.fade;
+    g.halo.material.opacity = (0.3 + 0.35 * g.amp) * g.dimK * g.fade;
+    g.stem.material.opacity = 0.6 * g.dimK * g.fade;
+    g.foot.material.opacity = 0.4 * g.dimK * g.fade;
+    g.arc.material.opacity = (a.role === 'oth' ? 0.5 : 0.95) * g.dimK * g.fade;
     g.orb.scale.setScalar(hl);
     g.halo.scale.setScalar(g.size * HALO * hl * (1 + 0.12 * Math.sin(time * 3 + g.ph)));
     const speed = a.role === 'mine' ? 0.55 : 0.3;
     for (const p of g.pulses) {
       const t = (time * speed + g.ph * 0.37 + p.userData.off) % 1;
       p.scale.setScalar(0.5 + t * (a.role === 'mine' ? 4.2 : 2.6) * (0.5 + norm(a.sm)));
-      p.material.opacity = (1 - t) * (1 - t) * (a.role === 'mine' ? 0.7 : 0.22) * g.dimK; // 别人的只留一点点，不然满屏都是圈
+      p.material.opacity = air.on ? 0 : (1 - t) * (1 - t) * (a.role === 'mine' ? 0.7 : 0.22) * g.dimK; // 别人的只留一点点，不然满屏都是圈
     }
   }
   for (const l of links) {
-    const on = l.from.g && vis(l.from) && (!l.to || (l.to.g && vis(l.to)));
+    const on = l.from.g && vis(l.from) && (!l.to || (l.to.g && vis(l.to))) && (!air.on || air.has(l.from));
     l.line.visible = !!on;
-    if (!on) { for (let i = 0; i < l.n; i++) flowPos[(l.start + i) * 3 + 1] = -9999; continue; }
-    p0.copy(l.from.g.group.position);
-    if (l.to) p2.copy(l.to.g.group.position); else p2.set(0, 0.55, 0);
-    p1.addVectors(p0, p2).multiplyScalar(0.5); p1.y += l.lift + p0.distanceTo(p2) * 0.18;
-    const lp = l.line.geometry.attributes.position;
-    for (let i = 0; i <= LSEG; i++) { bez(v3, p0, p1, p2, i / LSEG); lp.setXYZ(i, v3.x, v3.y, v3.z); }
-    lp.needsUpdate = true;
+    if (on) l.line.material.opacity = air.on ? 0.1 + 0.6 * l.from.g.amp : 0.45;
+    if (!on || (air.on && l.from.g.amp < 0.15)) { // 演示干扰时，轮到谁谁的数据才流动
+      if (on) drawLink(l);
+      for (let i = 0; i < l.n; i++) flowPos[(l.start + i) * 3 + 1] = -9999; continue; }
+    drawLink(l);
     for (let i = 0; i < l.n; i++) {
       bez(v3, p0, p1, p2, (i / l.n + time * l.speed) % 1);
       flowPos.set([v3.x, v3.y, v3.z], (l.start + i) * 3);
@@ -904,29 +924,51 @@ function fit(name) {
   const variant = BANDED[name] && layoutName !== 'wide' ? layoutName : portrait ? 'narrow' : null;
   const p = { ...PRESET[name], ...(variant ? PRESET[name][variant] : null) };
   const tan = Math.tan(rad(p.fov / 2));
-  const dist = (Math.max(p.w / freeAspect(), p.h) / (2 * tan)) * (stageHeight() / freeH()) * (isNative ? EMBED_ZOOM[name] : 1);
+  const dist = (Math.max(p.w / freeAspect(), p.h) / (2 * tan)) * (stageHeight() / freeH()) * (isNative ? EMBED_ZOOM[name] : 1) * (state.air ? 0.88 : 1);
   const tgt = new THREE.Vector3(...p.tgt);
   if (innerWidth <= 860 && name !== 'list') tgt.y += dist * tan * 0.08; // 手机上顶部有一张状态卡，把场景稍微下移
+  if (!isNative && state.air) tgt.y -= dist * tan * (innerWidth <= 860 ? 0.16 : 0.12); // 给底部的时间条让位
   if (isNative && name === 'radar') tgt.y -= dist * tan * 0.12; // 星图上移一点，给 App 底部的图例让位
-  return { pos: tgt.clone().addScaledVector(new THREE.Vector3(...p.dir).normalize(), dist), tgt, fov: p.fov };
+  const dir = new THREE.Vector3(...p.dir);
+  if (state.air && name === 'radar' && src.me?.g) { // 演示干扰：转到我的信道对面，让抢信道的几家落在画面正中，不被两侧面板挡住
+    const a = src.me.g.ang + Math.PI + 0.3, flat = Math.hypot(dir.x, dir.z);
+    dir.set(flat * Math.cos(a), dir.y, flat * Math.sin(a));
+  }
+  return { pos: tgt.clone().addScaledVector(dir.normalize(), dist), tgt, fov: p.fov };
 }
 let tween = null, resizeTimer = 0;
 function flyTo(to, dur = 0.65) {
   tween = { p0: camera.position.clone(), t0: controls.target.clone(), p1: to.pos, t1: to.tgt, f0: camera.fov, f1: to.fov, t: 0, dur };
   controls.enabled = false;
 }
+const spins = () => state.mode === 'radar' && !reduceMotion && !state.sel && !state.air;
 function setMode(m, dur) {
+  if (m !== 'radar' && state.air) applyAir(false);
   state.mode = m;
   state.hover = null;
   document.body.className = document.body.className.replace(/mode-\w+/, 'mode-' + m);
   document.querySelectorAll('#modes button').forEach((b) => b.classList.toggle('on', b.dataset.mode === m));
   $('#hint').textContent = MODES[m].hint && `${MODES[m].hint} · 拖动旋转，右键或 Shift+拖动平移，双击复位`;
-  controls.autoRotate = m === 'radar' && !reduceMotion && !state.sel;
+  controls.autoRotate = spins();
   resize();
   flyTo(fit(m), dur);
   if (m === 'list') renderPractical();
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(resize, 650); // 列表模式下画布高度有过渡动画
+}
+function applyAir(on) {
+  state.air = on;
+  air.set(on);
+  document.body.classList.toggle('air', on);
+  $('#airGo').textContent = on ? '停止演示' : '演示干扰原理（模拟）';
+  controls.autoRotate = spins();
+}
+// 网页版的开关：会顺带切到星图，并确保我的频段没被筛掉
+function toggleAir() {
+  const on = !state.air;
+  if (on && src.me && state.band !== 'all' && state.band !== src.me.band) document.querySelector('#filters [data-band="all"]').click();
+  applyAir(on);
+  if (on && state.mode !== 'radar') setMode('radar'); else flyTo(fit(state.mode), 0.8);
 }
 function stageHeight() {
   // 过渡期间用目标高度，避免相机先按旧尺寸取景
@@ -955,7 +997,7 @@ function select(a, fromApp) {
   state.sel = a;
   document.body.classList.toggle('has-sel', !!a);
   $('#detail').hidden = !a || isNative;
-  controls.autoRotate = state.mode === 'radar' && !reduceMotion && !a;
+  controls.autoRotate = spins();
   for (const x of src.aps) x.lbl?.classList.toggle('sel', x === a);
   if (isNative) { if (!fromApp) post({ type: 'select', id: a ? a.id : null }); return; } // App 让选的就不再回报，免得连点时旧的盖掉新的
   if (a) fillDetail(a);
@@ -967,6 +1009,7 @@ function fillDetail(a) {
   $('#dSsid').textContent = a.ssid;
   $('#dRole').textContent = a.role === 'int' ? `在抢你的信道 · 占了你 ${Math.max(1, Math.round(a.overlap * 100))}% 的带宽${a.onPrimary ? '，压在主信道上' : ''}` : a.role === 'mine' ? (src.guess ? '当前连接（按信道推测）' : '当前连接') : a.role === 'sib' ? '你的路由器发出的另一个网络，不算干扰' : '和你的信道不重叠，互不影响';
   const rows = [['频段 / 信道', `${BANDS[a.band].name} · ${a.ch}`], ['带宽', `${a.w} MHz`], ['协议', a.gen || '未知'], ['加密', a.sec, a.sec === '开放' ? 'warn' : '']];
+  if (a.role === 'int') rows.push(['对你的影响', `可能${IMPACT[impact(a)]}`, impact(a) === 2 ? 'warn' : ''], ['怎么影响', HOW[a.how]]);
   if (a.vendor) rows.push(['厂商', a.vendor]);
   if (a.type) rows.push(['设备类型', a.type]);
   if (a.sta != null) rows.push(['接入设备', `${a.sta} 台`]);
@@ -1027,6 +1070,8 @@ if (!HAS6) { $('#key6').hidden = true; document.querySelector('#filters [data-ba
 $('#modes').addEventListener('click', (e) => { const m = e.target.dataset.mode; if (m && m !== state.mode) setMode(m); });
 $('#lblBtn').textContent = LABEL_MODES[state.labels];
 $('#lblBtn').classList.toggle('on', state.labels !== 'auto');
+$('#airGo').addEventListener('click', () => { $('#help').hidePopover(); toggleAir(); });
+$('#airClose').addEventListener('click', () => (isNative ? post({ type: 'airOff' }) : toggleAir()));
 $('#filters').addEventListener('click', (e) => {
   const b = e.target;
   let relayout = false;
@@ -1076,6 +1121,33 @@ $('#authHint').addEventListener('click', async () => {
 });
 
 const spark = $('#spark'), sctx = spark.getContext('2d');
+// 到路由器的延迟：每秒测一次，竖条突然变高就是那一下变慢了
+const link = isNative ? null : createLink(src);
+if (link) { const go = async () => { await link.poll(); renderLink(); }; go(); setInterval(go, 1000); }
+function renderLink() {
+  const me = src.me, h = linkHealth(link.samples, src.aps, src.conn.rssi), tint = { steady: '#30d158', some: '#ffb340', bad: '#ff6961' }[h.state] || '';
+  const good = link.samples.filter((s) => !s.scan), now = good.findLast((s) => s.ms != null);
+  const ms = me && link.ok && now ? (now.ms < 10 ? now.ms.toFixed(1) : now.ms.toFixed(0)) : '--';
+  $('#lMs').textContent = $('#vMs').textContent = ms;
+  $('#vMs').style.color = ms === '--' ? '' : tint;
+  $('#lTag').textContent = !me ? '' : link.ok ? h.title : '这台设备上测不了';
+  $('#lTag').style.color = tint;
+  $('#lText').textContent = me && link.ok ? h.text : '';
+  const cv = $('#lChart'), c = cv.getContext('2d'), W = cv.width, H = cv.height, vals = good.slice(-60);
+  c.clearRect(0, 0, W, H);
+  if (!me || !link.ok) return;
+  const top = Math.max(15, ...vals.map((s) => s.ms || 0)) * 1.1, w = (W - 52) / 60;
+  c.fillStyle = 'rgba(255,255,255,.1)';
+  c.fillRect(0, H - 2, W - 52, 2);
+  vals.forEach((s, i) => {
+    const y = s.ms == null ? H : Math.max(4, (s.ms / top) * H);
+    c.fillStyle = s.ms == null ? '#ff453a' : '#64d2ff';
+    c.fillRect((60 - vals.length + i) * w, H - y, w - 2, y);
+  });
+  c.fillStyle = 'rgba(235,235,245,.6)'; c.font = '20px -apple-system, system-ui, sans-serif'; c.textAlign = 'right';
+  c.fillText(String(Math.round(top)), W - 4, 18);
+  c.fillText('0', W - 4, H - 2);
+}
 function renderHud() {
   if (isNative) return;
   const c = src.conn, me = src.me;
@@ -1137,13 +1209,14 @@ function renderHud() {
     sctx.fillText(`${Math.round(lo)} dBm`, W - 4, H - 6);
   }
 
-  const ints = src.aps.filter((a) => a.role === 'int').sort((p, q) => norm(q.rssi) * q.weight - norm(p.rssi) * p.weight).slice(0, 5);
+  const ints = rivals(src.aps).slice(0, 5);
   $('#intList').replaceChildren(...(ints.length ? ints.map((a) => {
     const li = el('li');
     const bar = el('div', 'b'), fill = el('span');
-    fill.style.width = Math.round(norm(a.rssi) * a.weight * 100) + '%';
+    fill.style.width = Math.round(Math.min(1, a.score) * 100) + '%';
     bar.append(fill);
-    li.append(el('span', 'n', a.ssid), el('span', 'v', `${quality(a.rssi).word} ${Math.round(a.rssi)}`), bar);
+    li.append(el('span', 'n', a.ssid), el('span', 'v', `${Math.round(a.rssi)} dBm`), el('span', 'imp i' + impact(a), '影响' + IMPACT[impact(a)]), bar);
+    li.title = '按信号强弱和重叠推算：' + HOW[a.how];
     li.addEventListener('click', () => select(a));
     return li;
   }) : [el('li', 'empty', me ? '没有，你的信道很干净' : '—')]));
@@ -1209,7 +1282,8 @@ function renderPractical() {
 // ---------- 标签布局 ----------
 function updateLabels() {
   const w = stage.clientWidth, h = stage.clientHeight, view = viewOf(), ready = view.k > 0.5;
-  const placed = [], narrow = w < 700;
+  const placed = [], narrow = w < 700, acting = air.on && view === galaxy, textOf = acting ? air.word : view.labelText;
+  const floorY = acting ? h - (isNative ? insetNow.b - 6 : 155) : Infinity; // 时间条后面不露零碎的刻度
   scene.updateMatrixWorld();
   for (const an of anchors) {
     if (an.view !== view || !ready || an.hidden || (an.desk && narrow) || !an.parent.visible || (an.when && !an.when.includes(layoutName))) { an.el.style.opacity = 0; continue; }
@@ -1219,6 +1293,7 @@ function updateLabels() {
     if (v3.z >= 1 || Math.abs(v3.x) > 1.02 || Math.abs(v3.y) > (an.keep ? 1.3 : 1.02)) { an.el.style.opacity = 0; continue; }
     const sx = (v3.x * 0.5 + 0.5) * w, y = (-v3.y * 0.5 + 0.5) * h;
     const sy = isNative && an.keep ? Math.min(y, h - insetNow.b + 16) : y;
+    if (sy > floorY) { an.el.style.opacity = 0; continue; }
     an.el.style.transform = `translate(${sx.toFixed(1)}px,${sy.toFixed(1)}px) translate(-50%,-50%)`;
     an.el.style.opacity = 1;
     if (an.block) placed.push([sx - an.block / 2, sy - 13, an.block, 26]); // 网络标签要给它让位
@@ -1234,6 +1309,14 @@ function updateLabels() {
     if (!show) { a.lbl.style.opacity = 0; continue; }
     a.sx = (v3.x * 0.5 + 0.5) * w; a.sy = (-v3.y * 0.5 + 0.5) * h;
     a.pri = (a === state.sel ? 1000 : 0) + (a === state.hover ? 900 : 0) + (a.role === 'mine' ? 800 : a.role === 'int' ? 400 : 0) + a.sm + 100;
+    if (acting && a.pri < 900) { // 演示干扰时只标参与的几家，正在发的优先
+      if (!air.has(a)) { a.lbl.style.opacity = 0; continue; }
+      a.pri += air.talking(a) ? 200 : 0;
+      a.lbl.classList.toggle('talk', air.talking(a));
+      list.push(a);
+      continue;
+    }
+    a.lbl.classList.remove('talk');
     // 标签收起时，只留选中 / 指着的那个（“仅我”再加上当前连接）
     if (state.labels !== 'auto' && a.pri < 900 && !(state.labels === 'mine' && a === src.me)) { a.lbl.style.opacity = 0; continue; }
     list.push(a);
@@ -1245,7 +1328,7 @@ function updateLabels() {
   for (const a of list) {
     const force = a.pri >= 900;
     const named = force || ((view.names ? view.names(a) : true) && full < (narrow ? 4 : 12));
-    const fw = a.lblW + (view.labelText ? 30 : 0);
+    const fw = a.lblW + (textOf ? 30 : 0);
     const fx = Math.max(insetNow.l + 6, Math.min(w - fw - 6, a.sx - fw / 2)), fy = a.sy - 30; // 贴边的往里收，不让它出屏
     let mode = null;
     if (named && (force || !hit(fx, fy, fw, 24))) mode = 'full';
@@ -1253,7 +1336,7 @@ function updateLabels() {
     if (!mode) { a.lbl.style.opacity = 0; continue; }
     if (mode === 'full') { placed.push([fx, fy, fw, 24]); full++; } else placed.push([a.sx - 20, a.sy - 25, 40, 19]);
     a.lbl.classList.toggle('mini', mode === 'mini');
-    a.lv.textContent = mode === 'full' && view.labelText ? view.labelText(a) : Math.round(a.sm);
+    a.lv.textContent = textOf && (mode === 'full' || acting) ? textOf(a) : Math.round(a.sm);
     const x = mode === 'full' ? fx + fw / 2 : a.sx;
     a.lbl.style.transform = `translate(${x.toFixed(1)}px,${a.sy.toFixed(1)}px) translate(-50%,-135%)`;
     a.lbl.style.opacity = 1;
@@ -1339,7 +1422,11 @@ if (isNative) {
     Object.assign(state, { band: o.band, rows: o.rows, onlyInt: o.onlyInt, labels: o.labels });
     const a = src.aps.find((x) => x.id === o.sel) || null;
     if (a !== state.sel) select(a, true);
+    const turned = o.air !== state.air;
+    if (turned) applyAir(o.air);
+    $('#air').style.cssText = `left:${o.inset.l + 12}px;bottom:${o.airBottom}px`;
     if (o.mode && o.mode !== state.mode) setMode(o.mode);
+    else if (turned) flyTo(fit(state.mode), 0.8);
     else if (relayout || moved) { layoutBands(); if (moved || BANDED[state.mode]) flyTo(fit(state.mode), 0.5); }
     towers.resort = 0;
     lanes.acc = 1;

@@ -5,9 +5,11 @@ import Foundation
 protocol ScanSource: AnyObject, Sendable {
   func interface() -> RawInterface?
   func scan() throws -> [RawNetwork]
+  /// 到路由器的一次延迟测量
+  func ping() -> PingReply
 }
 
-/// 用 CoreWLAN 读取网卡状态、扫描周围网络。两个方法都会阻塞，调用方负责放到后台。
+/// 用 CoreWLAN 读取网卡状态、扫描周围网络。这几个方法都会阻塞，调用方负责放到后台。
 /// 加密、协议、信标的判断规则和网页版的 agent/scan.swift 相同。
 final class WiFiScanner: ScanSource, @unchecked Sendable {
   func interface() -> RawInterface? {
@@ -17,6 +19,11 @@ final class WiFiScanner: ScanSource, @unchecked Sendable {
       power: i.powerOn(), ssid: i.ssid(), bssid: i.bssid(), rssi: i.rssiValue(), noise: i.noiseMeasurement(), txRate: i.transmitRate(),
       ch: ch?.channelNumber ?? 0, band: band, width: Self.width(ch?.channelWidth), phy: Self.phy(i.activePHYMode(), band: band),
       sec: Self.security(i.security()), country: i.countryCode())
+  }
+
+  func ping() -> PingReply {
+    guard let name = CWWiFiClient.shared().interface()?.interfaceName else { return .noRouter }
+    return RouterPing.measure(interface: name)
   }
 
   func scan() throws -> [RawNetwork] {
@@ -129,6 +136,11 @@ final class DemoSource: ScanSource, @unchecked Sendable {
   func interface() -> RawInterface? {
     let me = list[0], rssi = level(me.4, 0)
     return RawInterface(ssid: me.0, bssid: bssid(0), rssi: rssi, noise: -93, txRate: 1201 * max(0.1, min(1, Double(rssi + 85) / 36)), ch: me.2, band: me.1, width: me.3, phy: me.6, sec: me.5, country: "CN")
+  }
+  /// 平时 3 毫秒左右，每隔一阵连续慢上几秒
+  func ping() -> PingReply {
+    let t = Date().timeIntervalSinceReferenceDate
+    return .reply(3.2 + .random(in: -0.2...0.5) + (t.truncatingRemainder(dividingBy: 40) < 6 ? .random(in: 5...12) : 0))
   }
   func scan() -> [RawNetwork] {
     list.enumerated().map { i, n in

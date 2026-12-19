@@ -21,9 +21,8 @@ struct WiFiState: Sendable {
   private static let meKey = "__me__"
 
   var me: Network? { networks.first { $0.id == meID } }
-  var interfering: [Network] {
-    networks.filter { $0.role == .interfering }.sorted { Analysis.norm($0.rssi) * $0.weight > Analysis.norm($1.rssi) * $1.weight }
-  }
+  /// 影响可能最大的排在前面
+  var interfering: [Network] { Analysis.rivals(networks) }
   /// 有网络但一个 BSSID 都没有：系统没给名字
   var namesHidden: Bool { !scanned.isEmpty && scanned.allSatisfy { $0.bssid.isEmpty } }
 

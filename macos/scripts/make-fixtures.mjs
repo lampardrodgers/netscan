@@ -20,7 +20,7 @@ for (let i = 0; i < 200; i++) {
   const mb = pick(['2.4', '5', '5', '6']);
   const net = (band, id) => {
     const named = rnd() > 0.2, ch = pick(CH[band]), w = pick(W[band]), sec40 = band === '2.4' && w === 40 && rnd() > 0.5 ? pick([1, -1]) : null;
-    return { id, ssid: named ? pick(NAMES) : '（隐藏网络）', named, bssid: rnd() > 0.1 ? mac() : '', band, ch, w, sec40, f: D.centerFreq(band, ch, w, sec40), rssi: -35 - Math.floor(rnd() * 60) };
+    return { id, ssid: named ? pick(NAMES) : '（隐藏网络）', named, bssid: rnd() > 0.1 ? mac() : '', band, ch, w, sec40, f: D.centerFreq(band, ch, w, sec40), rssi: -35 - Math.floor(rnd() * 60), util: rnd() > 0.6 ? Math.floor(rnd() * 100) : null };
   };
   const me = net(mb, 'me');
   const aps = [me, ...Array.from({ length: Math.floor(rnd() * 14) }, (_, k) => net(rnd() > 0.35 ? mb : pick(['2.4', '5', '6']), 'n' + k))];
@@ -29,10 +29,13 @@ for (let i = 0; i < 200; i++) {
   conn.snr = conn.rssi - conn.noise;
   D.assignRoles(aps, me);
   const src = { aps, me, country, conn };
+  const busy = rnd() * rnd(), lossy = rnd() * 0.1, base = 1 + rnd() * rnd() * 60; // 到路由器的延迟：从平稳到一直很慢都有
+  const link = Array.from({ length: Math.floor(rnd() * 100) }, () => ({ ms: i % 23 === 0 || rnd() < lossy ? null : base * (1 + rnd() * 0.3) + (rnd() < busy ? rnd() * 60 : 0), scan: rnd() < 0.2 }));
   cases.push({
     country, conn: { rssi: conn.rssi, noise: conn.noise }, aps,
     blocks: D.blocks(src).map(({ label, f, w, dfs, raw, current, best }) => ({ label, f, w, dfs, raw, current, best })),
     verdict: D.verdict(src), score: D.healthScore(conn, aps),
+    link, health: D.linkHealth(link, aps, conn.rssi), rivals: D.rivals(aps).map((a) => a.id),
   });
 }
 fs.writeFileSync(path.join(here, '../Tests/fixtures.json'), JSON.stringify(cases));

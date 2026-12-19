@@ -32,7 +32,7 @@ a { color: inherit; text-decoration: none; }
 .top { display: flex; align-items: center; gap: 14px; padding: 16px 20px 6px; }
 .brand { display: flex; align-items: center; gap: 10px; font-size: 17px; letter-spacing: -.01em; }
 .brand .sub { font-size: 13px; color: var(--label2); }
-.logo { width: 28px; height: 28px; border-radius: 8px; background: linear-gradient(160deg, #5ac8fa, #0a84ff 60%, #5e5ce6); display: grid; place-items: center; box-shadow: 0 4px 12px rgba(10, 132, 255, .35); }
+.logo { width: 28px; height: 28px; border-radius: 8px; background: radial-gradient(circle, rgba(255, 255, 255, .24) 11px, transparent 11.5px), radial-gradient(circle at 14% 16%, #ff5fa8, transparent 52%), radial-gradient(circle at 88% 14%, #7b4dff, transparent 55%), radial-gradient(circle at 14% 88%, #1f8bff, transparent 55%), radial-gradient(circle at 88% 88%, #20e0c0, transparent 52%), linear-gradient(#8b4dff, #1f9bff); display: grid; place-items: center; box-shadow: 0 4px 12px rgba(90, 70, 255, .35); }
 .logo svg { width: 17px; height: 17px; }
 .status { margin-left: auto; font-size: 13px; color: var(--label2); display: flex; align-items: center; gap: 7px; padding: 7px 12px; border-radius: 999px; background: var(--mat); -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur); }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
@@ -97,6 +97,9 @@ a { color: inherit; text-decoration: none; }
 #ints .row b { font-weight: 500; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #ints .row span { color: var(--label2); font-family: var(--round); white-space: nowrap; }
 #ints .none { font-size: 13px; color: var(--label2); padding: 2px 0 4px; }
+#ints .row .i2 { color: var(--red); } #ints .row .i1 { color: var(--orange); }
+.lk-text { margin: 0 0 8px; font-size: 12.5px; line-height: 1.45; color: var(--label2); overflow-wrap: anywhere; }
+.lk-text b { margin-right: 8px; font-size: 13px; font-weight: 600; }
 
 /* ---------- 信号地图 ---------- */
 .a-map { display: flex; flex-direction: column; }

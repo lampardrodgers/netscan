@@ -13,11 +13,17 @@ final class ScanStore {
   private(set) var isScanning = false
   /// 最近 60 秒当前连接的信号
   private(set) var signal: [Sample] = []
+  /// 最近 60 次到路由器的延迟
+  private(set) var link: [LinkPoint] = []
+  private(set) var health = Analysis.LinkHealth()
+  /// 系统不让测延迟（没有“本地网络”权限）
+  private(set) var linkBlocked = false
   private(set) var isDemo: Bool
   /// 已授权但系统仍不给名字：重开一次 App 通常就好
   private(set) var needsRelaunch = false
 
   struct Sample: Identifiable { let id: Int; let time: Date; let rssi: Int }
+  struct LinkPoint: Identifiable { let id: Int; let time: Date; let sample: LinkSample }
 
   /// 每次有新数据时调用（给 3D 视图推送）
   @ObservationIgnored var onUpdate: (() -> Void)?
@@ -30,6 +36,18 @@ final class ScanStore {
   @ObservationIgnored private var namelessScans = 0
   @ObservationIgnored private var sampleID = 0
   @ObservationIgnored private var generation = 0
+  @ObservationIgnored private var isPinging = false
+  @ObservationIgnored private var scanEnd = Date.distantPast
+  @ObservationIgnored private var linkNetwork: String?
+
+  /// 仅调试版：启动参数 -background YES，窗口被挡住时也照常扫描和渲染，方便在后台截图检查
+  static var runsInBackground: Bool {
+    #if DEBUG
+    UserDefaults.standard.bool(forKey: "background")
+    #else
+    false
+    #endif
+  }
 
   static var interval: TimeInterval { max(5, UserDefaults.standard.double(forKey: "scanInterval")) }
 
@@ -56,6 +74,8 @@ final class ScanStore {
     generation += 1
     state = WiFiState()
     signal = []
+    resetLink()
+    isPinging = false
     error = nil
     lastStart = .distantPast
     isScanning = false
@@ -92,9 +112,42 @@ final class ScanStore {
       error = "找不到 WiFi 网卡"
     }
     // 窗口完全被挡住或最小化时不扫描，省电；露出来后会立刻补一次
-    let visible = state.lastScan == nil || NSApp.occlusionState.contains(.visible)
+    let visible = state.lastScan == nil || NSApp.occlusionState.contains(.visible) || Self.runsInBackground
     if reading?.power == true, !isScanning, visible, Date().timeIntervalSince(lastStart) >= (isDemo ? 3 : Self.interval) { startScan() }
+    if linkNetwork != state.meID { resetLink() } // 换了网络，旧的延迟不能混着算
+    if state.me != nil, visible, !isPinging { measureLink() }
     onUpdate?()
+  }
+
+  private func resetLink() {
+    link = []
+    health = Analysis.LinkHealth()
+    linkBlocked = false
+    linkNetwork = state.meID
+  }
+
+  /// 每秒测一次到路由器的延迟。正在扫描或刚扫完时的读数单独标出来，不算数
+  private func measureLink() {
+    isPinging = true
+    let source = source, gen = generation, network = linkNetwork, at = Date(), duringScan = isScanning || at.timeIntervalSince(scanEnd) < 0.3
+    Task {
+      let reply = await Task.detached(priority: .userInitiated) { source.ping() }.value
+      guard gen == generation else { return }
+      isPinging = false
+      guard network == linkNetwork else { return }
+      let ms: Double?
+      switch reply {
+      case .reply(let v): ms = v
+      case .lost: ms = nil
+      case .blocked: linkBlocked = true; return
+      case .noRouter: return
+      }
+      linkBlocked = false
+      sampleID += 1
+      link.append(LinkPoint(id: sampleID, time: at, sample: LinkSample(ms: ms, scan: duringScan || isScanning || scanEnd > at)))
+      if link.count > 80 { link.removeFirst() } // 除掉扫描时的，够凑 60 次有效读数
+      health = Analysis.linkHealth(link.map(\.sample), state.networks, rssi: state.conn.rssi)
+    }
   }
 
   /// 扫描会阻塞好几秒，放到后台；isScanning 保证同时只有一次
@@ -106,6 +159,7 @@ final class ScanStore {
       let result = await Task.detached(priority: .utility) { Result { try source.scan() } }.value
       guard gen == generation else { return }
       isScanning = false
+      scanEnd = Date()
       switch result {
       case .success(let nets):
         failures = 0

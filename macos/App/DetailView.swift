@@ -63,6 +63,10 @@ struct DetailCard: View {
       Fact(name: "协议", value: n.phy.isEmpty ? "未知" : n.phy),
       Fact(name: "加密", value: n.sec, warn: n.isOpen),
     ]
+    if let how = n.how {
+      f.append(Fact(name: "对你的影响", value: "可能\(n.impact.word)", warn: n.impact == .high))
+      f.append(Fact(name: "怎么影响", value: how.short))
+    }
     if !n.kind.isEmpty { f.append(Fact(name: "设备类型", value: n.kind)) }
     if let sta = n.sta { f.append(Fact(name: "接入设备", value: "\(sta) 台")) }
     if let util = n.util { f.append(Fact(name: "信道占用", value: "\(util)%", warn: util >= 50)) }

@@ -80,8 +80,48 @@ enum Analysis {
       nets[i].overlap = role == .interfering ? overlap : 0
       nets[i].onPrimary = primary >= 0.5
       nets[i].weight = max(nets[i].overlap, primary)
+      nets[i].how = role != .interfering ? nil : a.band == .g24 && a.ch != me?.ch ? .noise : primary >= 0.5 ? .wait : .part
+      // 信号 × 压住的比例；路由器报了占用率的，再按忙闲加减
+      nets[i].score = role != .interfering ? 0 : norm(a.rssi) * nets[i].weight * (a.util.map { 0.6 + 0.008 * Double($0) } ?? 1)
       nets[i].shadow = role == .sibling && !a.named && a.band == me?.band && a.ch == me?.ch
     }
+  }
+
+  // MARK: 谁在影响我、影响了多少
+
+  static func rivals(_ nets: [Network]) -> [Network] {
+    nets.filter { $0.role == .interfering }.sorted { $0.score != $1.score ? $0.score > $1.score : $0.id < $1.id }
+  }
+
+  struct LinkHealth: Equatable, Sendable {
+    enum State: String, Sendable { case wait, unreachable = "none", steady, flaky = "some", bad }
+    var state = State.wait
+    /// 平时的延迟（毫秒）
+    var base: Double?
+    /// 变慢或没回来的次数
+    var slow = 0
+    var count = 0
+    var title = "正在测…"
+    var text = ""
+  }
+
+  /// 根据到路由器的延迟判断“现在有没有受影响”。扫描时网卡会离开当前信道，延迟能冲到上百毫秒，那是我们自己造成的，要排除。
+  static func linkHealth(_ samples: [LinkSample], _ nets: [Network], rssi: Int) -> LinkHealth {
+    let use = samples.filter { !$0.scan }.suffix(60), ok = use.compactMap(\.ms).sorted()
+    var h = LinkHealth(count: use.count)
+    if use.count < 15 { return h }
+    if ok.isEmpty { h.state = .unreachable; h.title = "测不到"; h.text = "路由器没有回应，可能是它关闭了 ping。"; return h }
+    let base = ok[(ok.count - 1) / 4], limit = base + max(4, base) // 取靠前四分之一处，不会被一阵阵的变慢带偏
+    h.base = base
+    h.slow = use.filter { $0.ms.map { $0 > limit } ?? true }.count
+    let rate = Double(h.slow) / Double(use.count)
+    h.state = rate >= 0.3 || base >= 40 ? .bad : rate >= 0.08 ? .flaky : .steady
+    h.title = h.state == .bad ? "明显变慢" : h.state == .flaky ? "偶尔变慢" : "平稳"
+    h.text = if h.state == .steady { "现在没有受到明显影响。" }
+      else if rssi < -75 { "信号偏弱，更可能是离路由器太远。" }
+      else if let top = rivals(nets).first, top.impact != .low { "可能和“\(top.ssid)”抢信道有关。" }
+      else { "附近没有明显抢信道的网络，更可能是路由器忙，或者电脑在省电。" }
+    return h
   }
 
   static func guessKind(_ ssid: String) -> String {
