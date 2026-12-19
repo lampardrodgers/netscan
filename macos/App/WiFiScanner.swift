@@ -94,7 +94,7 @@ final class WiFiScanner: ScanSource, @unchecked Sendable {
   private static func phy(_ m: CWPHYMode, band: Band?) -> String {
     switch m {
     case .mode11ax: band == .g6 ? "WiFi 6E" : "WiFi 6"
-    case .mode11ac: "WiFi 5"
+    case .mode11ac: band == .g24 ? "WiFi 4" : "WiFi 5" // 理由同上
     case .mode11n: "WiFi 4"
     case .modeNone: ""
     default: "WiFi 3 及更早"

@@ -61,8 +61,8 @@ export function assignRoles(aps, me) {
     const primary = role === 'int' ? shareOf(a, BANDS[me.band].cf(me.ch), 20) : 0;
     a.onPrimary = primary >= 0.5;
     a.weight = Math.max(a.overlap, primary);
-    // 怎么干扰：wait 听得懂对方，要轮流发；part 只压住我的副信道，逼我用更窄的带宽；noise 频率错开一点（只有 2.4 GHz 会这样），听起来就是噪声
-    a.how = role !== 'int' ? '' : me.band === '2.4' && a.ch !== me.ch ? 'noise' : primary >= 0.5 ? 'wait' : 'part';
+    // 怎么干扰：wait 听得懂对方，要轮流发；part 只压住我的副信道，逼我用更窄的带宽；noise 压到我的主信道但频率错开一点（只有 2.4 GHz 会这样），听起来就是噪声
+    a.how = role !== 'int' ? '' : primary === 0 ? 'part' : me.band === '2.4' && a.ch !== me.ch ? 'noise' : primary >= 0.5 ? 'wait' : 'part';
     // 影响可能有多大：信号 × 压住的比例；路由器报了占用率的，再按忙闲加减
     a.score = role !== 'int' ? 0 : norm(a.rssi) * a.weight * (a.util == null ? 1 : 0.6 + 0.008 * a.util);
     a.connected = a === me;
@@ -118,7 +118,9 @@ export function blocks(src) {
   if (!me) return [];
   let cands = [];
   if (me.band === '2.4') {
-    cands = [1, 6, 11].map((c) => ({ label: String(c), f: 2407 + 5 * c, w: 20, dfs: false }));
+    // 40 MHz 时要连副信道一起算。1 只能向上、11 只能向下，6 沿用我现在的方向
+    const w = me.w >= 40 ? 40 : 20, side = Math.sign(me.f - BANDS['2.4'].cf(me.ch));
+    cands = [1, 6, 11].map((c) => ({ label: String(c), f: centerFreq('2.4', c, w, c === 6 ? side : 0), w, dfs: false }));
   } else {
     const five = me.band === '5', n = Math.max(1, Math.round(me.w / 20));
     const chs = five

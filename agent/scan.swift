@@ -100,7 +100,7 @@ func phyName(_ net: CWNetwork, band: String) -> String {
 func phyName(_ mode: CWPHYMode, band: String) -> String {
   switch mode {
   case .mode11ax: return band == "6" ? "WiFi 6E" : "WiFi 6"
-  case .mode11ac: return "WiFi 5"
+  case .mode11ac: return band == "2.4" ? "WiFi 4" : "WiFi 5" // 理由同上
   case .mode11n: return "WiFi 4"
   case .modeNone: return ""
   default: return "WiFi 3 及更早"

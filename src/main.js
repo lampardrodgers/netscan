@@ -1280,22 +1280,26 @@ function renderPractical() {
 }
 
 // ---------- 标签布局 ----------
+// 每帧都会走到这里，值没变就不碰页面
+function place(node, opacity, transform) {
+  if (node.op !== opacity) node.style.opacity = node.op = opacity;
+  if (transform !== undefined && node.tf !== transform) node.style.transform = node.tf = transform;
+}
 function updateLabels() {
   const w = stage.clientWidth, h = stage.clientHeight, view = viewOf(), ready = view.k > 0.5;
   const placed = [], narrow = w < 700, acting = air.on && view === galaxy, textOf = acting ? air.word : view.labelText;
   const floorY = acting ? h - (isNative ? insetNow.b - 6 : 155) : Infinity; // 时间条后面不露零碎的刻度
   scene.updateMatrixWorld();
   for (const an of anchors) {
-    if (an.view !== view || !ready || an.hidden || (an.desk && narrow) || !an.parent.visible || (an.when && !an.when.includes(layoutName))) { an.el.style.opacity = 0; continue; }
+    if (an.view !== view || !ready || an.hidden || (an.desk && narrow) || !an.parent.visible || (an.when && !an.when.includes(layoutName))) { place(an.el, 0); continue; }
     v3.copy(an.pos).applyMatrix4(an.parent.matrixWorld);
     if (an.off) v3.add(an.off);
     v3.project(camera);
-    if (v3.z >= 1 || Math.abs(v3.x) > 1.02 || Math.abs(v3.y) > (an.keep ? 1.3 : 1.02)) { an.el.style.opacity = 0; continue; }
+    if (v3.z >= 1 || Math.abs(v3.x) > 1.02 || Math.abs(v3.y) > (an.keep ? 1.3 : 1.02)) { place(an.el, 0); continue; }
     const sx = (v3.x * 0.5 + 0.5) * w, y = (-v3.y * 0.5 + 0.5) * h;
     const sy = isNative && an.keep ? Math.min(y, h - insetNow.b + 16) : y;
-    if (sy > floorY) { an.el.style.opacity = 0; continue; }
-    an.el.style.transform = `translate(${sx.toFixed(1)}px,${sy.toFixed(1)}px) translate(-50%,-50%)`;
-    an.el.style.opacity = 1;
+    if (sy > floorY) { place(an.el, 0); continue; }
+    place(an.el, 1, `translate(${sx.toFixed(1)}px,${sy.toFixed(1)}px) translate(-50%,-50%)`);
     if (an.block) placed.push([sx - an.block / 2, sy - 13, an.block, 26]); // 网络标签要给它让位
   }
   const list = [];
@@ -1306,11 +1310,11 @@ function updateLabels() {
       view.labelPos(a, v3).project(camera);
       show = v3.z < 1 && Math.abs(v3.x) < 1.05 && Math.abs(v3.y) < 1.05;
     }
-    if (!show) { a.lbl.style.opacity = 0; continue; }
+    if (!show) { place(a.lbl, 0); continue; }
     a.sx = (v3.x * 0.5 + 0.5) * w; a.sy = (-v3.y * 0.5 + 0.5) * h;
     a.pri = (a === state.sel ? 1000 : 0) + (a === state.hover ? 900 : 0) + (a.role === 'mine' ? 800 : a.role === 'int' ? 400 : 0) + a.sm + 100;
     if (acting && a.pri < 900) { // 演示干扰时只标参与的几家，正在发的优先
-      if (!air.has(a)) { a.lbl.style.opacity = 0; continue; }
+      if (!air.has(a)) { place(a.lbl, 0); continue; }
       a.pri += air.talking(a) ? 200 : 0;
       a.lbl.classList.toggle('talk', air.talking(a));
       list.push(a);
@@ -1318,7 +1322,7 @@ function updateLabels() {
     }
     a.lbl.classList.remove('talk');
     // 标签收起时，只留选中 / 指着的那个（“仅我”再加上当前连接）
-    if (state.labels !== 'auto' && a.pri < 900 && !(state.labels === 'mine' && a === src.me)) { a.lbl.style.opacity = 0; continue; }
+    if (state.labels !== 'auto' && a.pri < 900 && !(state.labels === 'mine' && a === src.me)) { place(a.lbl, 0); continue; }
     list.push(a);
   }
   list.sort((p, q) => q.pri - p.pri);
@@ -1333,13 +1337,12 @@ function updateLabels() {
     let mode = null;
     if (named && (force || !hit(fx, fy, fw, 24))) mode = 'full';
     else if (view.mini !== false && !hit(a.sx - 20, a.sy - 25, 40, 19)) mode = 'mini';
-    if (!mode) { a.lbl.style.opacity = 0; continue; }
+    if (!mode) { place(a.lbl, 0); continue; }
     if (mode === 'full') { placed.push([fx, fy, fw, 24]); full++; } else placed.push([a.sx - 20, a.sy - 25, 40, 19]);
     a.lbl.classList.toggle('mini', mode === 'mini');
-    a.lv.textContent = textOf && (mode === 'full' || acting) ? textOf(a) : Math.round(a.sm);
+    a.lv.textContent = (textOf && (mode === 'full' || acting) && textOf(a)) || Math.round(a.sm);
     const x = mode === 'full' ? fx + fw / 2 : a.sx;
-    a.lbl.style.transform = `translate(${x.toFixed(1)}px,${a.sy.toFixed(1)}px) translate(-50%,-135%)`;
-    a.lbl.style.opacity = 1;
+    place(a.lbl, 1, `translate(${x.toFixed(1)}px,${a.sy.toFixed(1)}px) translate(-50%,-135%)`);
   }
 }
 
@@ -1369,6 +1372,9 @@ function frame() {
     if (tween.t >= 1) { tween = null; controls.enabled = true; if (isNative) post({ type: 'settled' }); }
   }
 
+  // 手机上列表占满全屏，后面的画面看不见，就不画了
+  if (!isNative && state.mode === 'list' && innerWidth <= 860 && !tween) { panels(dt); return requestAnimationFrame(frame); }
+
   if (isNative && SIDES.some((k) => Math.abs(inset[k] - insetNow[k]) > 0.5)) {
     for (const k of SIDES) insetNow[k] += (inset[k] - insetNow[k]) * Math.min(1, dt * 9);
     applyInset();
@@ -1397,11 +1403,13 @@ function frame() {
   controls.update();
   updateLabels();
   composer.render();
-
+  panels(dt);
+  requestAnimationFrame(frame);
+}
+function panels(dt) {
   hudAcc += dt; tblAcc += dt;
   if (hudAcc > 0.5) { hudAcc = 0; renderHud(); }
   if (tblAcc > 1.5 && state.mode === 'list') { tblAcc = 0; renderPractical(); }
-  requestAnimationFrame(frame);
 }
 
 for (let i = 0; i < 8; i++) src.step();

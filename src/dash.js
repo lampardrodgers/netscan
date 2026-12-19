@@ -60,7 +60,7 @@ function lineChart(key, el, vals, o) {
   let d = '', area = '', pen = false, first = null, last = null;
   vals.forEach((v, i) => {
     if (v === undefined) return; // 正在扫描，读数不算，线直接连过去
-    if (v == null) { if (pen) area += `L${x(i - 1).toFixed(1)} ${pt + ih}Z`; pen = false; return; }
+    if (v == null) { if (pen) area += `L${x(last).toFixed(1)} ${pt + ih}Z`; pen = false; return; }
     d += `${pen ? 'L' : 'M'}${x(i).toFixed(1)} ${y(v).toFixed(1)}`;
     area += pen ? `L${x(i).toFixed(1)} ${y(v).toFixed(1)}` : `M${x(i).toFixed(1)} ${pt + ih}L${x(i).toFixed(1)} ${y(v).toFixed(1)}`;
     pen = true; last = i; first ??= i;
@@ -118,12 +118,13 @@ function renderLink() {
 
 // ---------- 各信道有多挤 ----------
 const range = (a, b, st) => Array.from({ length: Math.floor((b - a) / st) + 1 }, (_, i) => a + i * st);
-function channelsOf(band) {
-  if (band === '2.4') return range(1, 13, 1);
-  if (band === '6') return range(5, 229, 16);
+// 每根柱子：[中心信道, 带宽, 标签]。6 GHz 信道太多，和 3D 视图一样按 80 MHz 一组，末尾剩下的凑不满
+function columnsOf(band) {
+  if (band === '6') return [...range(7, 215, 16).map((c) => [c, 80, String(c - 6)]), [227, 40, '225'], [233, 20, '233']];
+  if (band === '2.4') return range(1, 13, 1).map((c) => [c, 20, String(c)]);
   // 中国大陆不开放 100–144，没人用就不画
   const wide = src.country !== 'CN' || src.aps.some((a) => a.band === '5' && a.ch >= 100 && a.ch <= 144);
-  return [...range(36, 64, 4), ...(wide ? range(100, 144, 4) : []), ...range(149, 165, 4)];
+  return [...range(36, 64, 4), ...(wide ? range(100, 144, 4) : []), ...range(149, 165, 4)].map((c) => [c, 20, String(c)]);
 }
 const shownBands = () => ['2.4', '5', '6'].filter((b) => b !== '6' || src.aps.some((a) => a.band === '6'));
 function renderBandSeg() {
@@ -134,23 +135,22 @@ function renderBandSeg() {
 let barCols = [];
 function renderBars() {
   const el = $('#bars'), band = state.band, W = el.clientWidth || 300, H = 168, pl = 22, pr = 4, pt = 22, pb = 30;
-  const chs = channelsOf(band), cw = band === '6' ? 80 : 20;
   const aps = src.aps.filter((a) => !a.shadow && a.band === band);
   const bl = src.me && src.me.band === band ? blocks(src) : [], best = bl.find((b) => b.best), cur = bl.find((b) => b.current);
-  let slot = 0, prev = null;
-  barCols = chs.map((ch) => {
-    const f = BANDS[band].cf(ch);
-    if (prev != null && f - prev > cw + 1) slot += 0.7; // 频率不连续的地方留个缺口
-    prev = f;
+  let slot = 0, prev = null; // prev：上一根柱子的频率上沿
+  barCols = columnsOf(band).map(([ch, cw, label]) => {
+    const f = BANDS[band].cf(ch), holds = (c) => (band === '6' ? Math.abs(BANDS[band].cf(c) - f) < cw / 2 : c === ch); // 主信道落在这根柱子里
+    if (prev != null && f - cw / 2 - prev > 1) slot += 0.7; // 频率不连续的地方留个缺口
+    prev = f + cw / 2;
     const on = aps.filter((a) => overlapFrac(a.f, a.w, f, cw) >= 0.25);
-    const utils = aps.filter((a) => a.ch === ch && a.util != null).map((a) => a.util);
-    return { ch, slot: slot++, on, mine: on.filter((a) => a.role === 'mine' || a.role === 'sib').length, int: on.filter((a) => a.role === 'int').length, oth: on.filter((a) => a.role === 'oth').length,
+    const utils = aps.filter((a) => holds(a.ch) && a.util != null).map((a) => a.util);
+    return { label, primary: !!src.me && src.me.band === band && holds(src.me.ch), slot: slot++, on, mine: on.filter((a) => a.role === 'mine' || a.role === 'sib').length, int: on.filter((a) => a.role === 'int').length, oth: on.filter((a) => a.role === 'oth').length,
       util: utils.length ? Math.max(...utils) : null, reco: !!best && best !== cur && overlapFrac(best.f, best.w, f, cw) >= 0.5, here: !!src.me && overlapFrac(src.me.f, src.me.w, f, cw) >= 0.5 };
   });
   const sw = (W - pl - pr) / slot, bw = Math.min(24, sw * 0.64), ih = H - pt - pb;
   const top = Math.max(4, ...barCols.map((c) => c.on.length)), y = (n) => pt + (1 - n / top) * ih;
   const every = Math.ceil(barCols.length / Math.max(3, Math.floor((W - pl - pr) / 30))); // 标签太密就隔几个标一个
-  const myCh = src.me && src.me.band === band ? src.me.ch : null, myI = barCols.findIndex((c) => c.ch === myCh);
+  const myI = barCols.findIndex((c) => c.primary);
   let g = [0, Math.round(top / 2), top].map((t) => `<line x1="${pl}" x2="${W - pr}" y1="${y(t)}" y2="${y(t)}" stroke="rgba(255,255,255,.08)"/><text x="${pl - 6}" y="${y(t) + 3.5}" text-anchor="end">${t}</text>`).join('');
   barCols.forEach((c, i) => {
     c.x = pl + (c.slot + 0.5) * sw;
@@ -166,8 +166,8 @@ function renderBars() {
     if (c.util != null) g += `<rect x="${c.x - 3}" y="${y(c.on.length) - 15}" width="6" height="6" fill="#fff" transform="rotate(45 ${c.x} ${y(c.on.length) - 12})"/><text class="mid" x="${c.x}" y="${y(c.on.length) - 20}" text-anchor="middle">${c.util}%</text>`;
     // 我在用的那几个信道底下画一道青线，主信道的数字加粗；其余隔几个标一个，并给主信道的数字让位
     if (c.here) g += `<line x1="${(c.x - sw / 2 + 1).toFixed(1)}" x2="${(c.x + sw / 2 - 1).toFixed(1)}" y1="${H - pb + 2}" y2="${H - pb + 2}" stroke="${COL.mine}" stroke-width="2"/>`;
-    if (i === myI) g += `<text class="strong" x="${c.x}" y="${H - pb + 15}" text-anchor="middle">${c.ch}</text>`;
-    else if (i % every === 0 && (myI < 0 || Math.abs(i - myI) * sw > 30)) g += `<text x="${c.x}" y="${H - pb + 15}" text-anchor="middle">${c.ch}</text>`;
+    if (i === myI) g += `<text class="strong" x="${c.x}" y="${H - pb + 15}" text-anchor="middle">${src.me.ch}</text>`;
+    else if (i % every === 0 && (myI < 0 || Math.abs(i - myI) * sw > 30)) g += `<text x="${c.x}" y="${H - pb + 15}" text-anchor="middle">${c.label}</text>`;
     if (c.reco) g += `<circle cx="${c.x}" cy="${H - pb + 24}" r="3" fill="none" stroke="${COL.good}" stroke-width="2"/>`;
   });
   el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="各信道上的网络数量">${g}<text x="${pl - 6}" y="10" text-anchor="end">个</text></svg>`;
@@ -181,11 +181,11 @@ function renderBars() {
 let humpShapes = [];
 function renderHumps() {
   const el = $('#humps'), band = state.band, W = el.clientWidth || 300, H = 128, pl = 6, pr = 6, pt = 16, pb = 20, ih = H - pt - pb;
-  const chs = channelsOf(band), half = band === '6' ? 45 : 14;
+  const chs = columnsOf(band);
   // 5 GHz 中间有一大段没人用的频率，切成几段画，免得两头被挤扁
   const segs = [];
-  for (const ch of chs) {
-    const f = BANDS[band].cf(ch), s = segs[segs.length - 1];
+  for (const [ch, cw] of chs) {
+    const f = BANDS[band].cf(ch), half = cw / 2 + 4, s = segs[segs.length - 1];
     if (s && f - s[1] <= half * 2 + 12) s[1] = f + half; else segs.push([f - half, f + half]);
   }
   const gap = 16, span = segs.reduce((t, s) => t + s[1] - s[0], 0), k = (W - pl - pr - gap * (segs.length - 1)) / span;
@@ -207,7 +207,7 @@ function renderHumps() {
     humpShapes.push({ a, x0, x1, top });
   }
   const every = Math.ceil(chs.length / (W < 300 ? 6 : 9));
-  chs.forEach((ch, i) => { if (i % every === 0 || i === chs.length - 1) g += `<text x="${xOf(BANDS[band].cf(ch))}" y="${H - 5}" text-anchor="middle">${ch}</text>`; });
+  chs.forEach(([ch, , label], i) => { if (i % every === 0 || i === chs.length - 1) g += `<text x="${xOf(BANDS[band].cf(ch))}" y="${H - 5}" text-anchor="middle">${label}</text>`; });
   el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="各网络占用的频率范围">${g}</svg>`;
 }
 
@@ -233,12 +233,15 @@ function rampAt(name, t) {
   const r = RAMP[name], s = clamp(t) * (r.length - 1), i = Math.min(r.length - 2, Math.floor(s)), k = s - i;
   return r[i].map((c, j) => Math.round(c + (r[i + 1][j] - c) * k));
 }
-const survey = { points: [], img: null, demo: false };
+const survey = { points: [], img: null, demo: false, real: [] }; // real：看示例时，自己采的点先收在这里
 try { const saved = JSON.parse(localStorage.getItem('netscan.survey') || 'null'); if (saved) { survey.points = saved.points || []; survey.img = saved.img || null; } } catch { /* 读不了就从空白开始 */ }
 function saveSurvey() {
-  if (survey.demo) return; // 示例数据不落盘
-  try { localStorage.setItem('netscan.survey', JSON.stringify({ points: survey.points, img: survey.img })); }
-  catch { try { localStorage.setItem('netscan.survey', JSON.stringify({ points: survey.points, img: null })); } catch { /* 存不下就只留在这次会话里 */ } }
+  const points = survey.demo ? survey.real : survey.points; // 示例数据不落盘
+  try { localStorage.setItem('netscan.survey', JSON.stringify({ points, img: survey.img })); }
+  catch { try { localStorage.setItem('netscan.survey', JSON.stringify({ points, img: null })); } catch { /* 存不下就只留在这次会话里 */ } }
+}
+function exitDemo() {
+  if (survey.demo) Object.assign(survey, { points: survey.real, real: [], demo: false });
 }
 function renderMap() {
   const L = LAYERS[state.layer], pts = survey.points, cv = $('#heat'), ctx = cv.getContext('2d'), GW = cv.width, GH = cv.height;
@@ -261,10 +264,12 @@ function renderMap() {
   ctx.putImageData(img, 0, 0);
   $('#pins').innerHTML = pts.map((p, i) => {
     const v = L.get(p), t = (v - L.lo) / (L.hi - L.lo), c = `rgb(${rampAt(L.ramp, t).join(',')})`;
-    return `<div class="pin" data-i="${i}" style="left:${(p.x * 100).toFixed(2)}%;top:${(p.y * 100).toFixed(2)}%"><i class="dot" style="background:${c}"></i><span class="val">${Math.round(v)}</span><i class="stem" style="height:${Math.round(14 + clamp(t) * 86)}px;background:${c}"></i></div>`;
+    return `<div class="pin" data-i="${i}" style="left:${(p.x * 100).toFixed(2)}%;top:${(p.y * 100).toFixed(2)}%"><i class="dot" style="background:${c}"></i><span class="val">${state.layer === 'intf' && p.intf == null ? '无' : Math.round(v)}</span><i class="stem" style="height:${Math.round(14 + clamp(t) * 86)}px;background:${c}"></i></div>`;
   }).join('');
   $('#mapEmpty').hidden = pts.length > 0;
   $('#demoBadge').hidden = !survey.demo;
+  $('#clearBtn').textContent = survey.demo ? '退出示例' : '清空';
+  $('#undoBtn').hidden = $('#demoBtn').hidden = survey.demo;
   const im = $('#planImg');
   im.hidden = !survey.img;
   if (survey.img && im.src !== survey.img) im.src = survey.img;
@@ -276,7 +281,7 @@ function renderMap() {
 function addPoint(x, y) {
   const c = src.conn;
   if (!src.me || !c) return;
-  if (survey.demo) { survey.points = []; survey.demo = false; } // 开始真实采样时丢掉示例
+  exitDemo(); // 开始真实采样：收起示例，接着自己原来的点继续采
   const ints = src.aps.filter((a) => a.role === 'int' && !a.shadow);
   survey.points.push({ x, y, rssi: Math.round(c.rssi), snr: Math.round(c.snr), intf: ints.length ? Math.round(Math.max(...ints.map((a) => a.rssi))) : null, t: Date.now() });
   saveSurvey();
@@ -290,6 +295,7 @@ function loadDemo() {
     const rssi = Math.round(-39 - 30 * Math.log10(1 + d * 7) - (x > 0.62 ? 7 : 0) - (y > 0.7 ? 4 : 0));
     pts.push({ x, y, rssi, snr: rssi + 94, intf: Math.round(-92 + 30 * x - 6 * y), t: 0 });
   }
+  if (!survey.demo) survey.real = survey.points;
   survey.points = pts; survey.demo = true;
   renderMap();
 }
@@ -297,10 +303,14 @@ $('#plane').addEventListener('click', (e) => {
   if (e.target.id !== 'heat') return;
   addPoint(clamp(e.offsetX / e.target.clientWidth), clamp(e.offsetY / e.target.clientHeight));
 });
-$('#undoBtn').addEventListener('click', () => { if (!survey.demo) { survey.points.pop(); saveSurvey(); renderMap(); } });
+$('#undoBtn').addEventListener('click', () => { survey.points.pop(); saveSurvey(); renderMap(); });
 $('#clearBtn').addEventListener('click', () => {
-  if (!survey.demo && survey.points.length > 2 && !confirm(`清空已采的 ${survey.points.length} 个点？`)) return;
-  survey.points = []; survey.demo = false; saveSurvey(); renderMap();
+  if (survey.demo) exitDemo();
+  else {
+    if (survey.points.length > 2 && !confirm(`清空已采的 ${survey.points.length} 个点？`)) return;
+    survey.points = []; saveSurvey();
+  }
+  renderMap();
 });
 $('#demoBtn').addEventListener('click', loadDemo);
 $('#demoBtn2').addEventListener('click', loadDemo);
@@ -351,7 +361,7 @@ $('#bars').addEventListener('pointermove', (e) => {
   const c = barCols[bi]; if (!c) return;
   state.hover.bars = bi;
   const names = c.on.slice().sort((p, q) => q.rssi - p.rssi).slice(0, 5).map((a) => esc(a.ssid)).join('、');
-  showTip(`<b>信道 ${c.ch} · ${c.on.length} 个网络</b>${c.on.length ? `<br>我的 ${c.mine} · 抢信道 ${c.int} · 其他 ${c.oth}` : ''}${c.util != null ? `<br>路由器实测占用 ${c.util}%` : ''}${c.reco ? '<br>建议换到这一段' : ''}${names ? `<br>${names}${c.on.length > 5 ? ' 等' : ''}` : ''}`, e.clientX, e.clientY);
+  showTip(`<b>信道 ${c.label} · ${c.on.length} 个网络</b>${c.on.length ? `<br>我的 ${c.mine} · 抢信道 ${c.int} · 其他 ${c.oth}` : ''}${c.util != null ? `<br>路由器实测占用 ${c.util}%` : ''}${c.reco ? '<br>建议换到这一段' : ''}${names ? `<br>${names}${c.on.length > 5 ? ' 等' : ''}` : ''}`, e.clientX, e.clientY);
   renderBars();
 });
 $('#bars').addEventListener('pointerleave', () => { state.hover.bars = null; hideTip(); renderBars(); });

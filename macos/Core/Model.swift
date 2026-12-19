@@ -117,7 +117,7 @@ enum Interference: String, Codable, Sendable {
   case wait
   /// 只压住我的副信道，逼我用更窄的带宽
   case part
-  /// 频率错开一点（只有 2.4 GHz 会这样），听起来就是噪声
+  /// 压到我的主信道但频率错开一点（只有 2.4 GHz 会这样），听起来就是噪声
   case noise
   var short: String {
     switch self {

@@ -2,11 +2,13 @@ import Darwin
 import Foundation
 import SystemConfiguration
 
-enum PingReply: Sendable {
+enum PingReply: Equatable, Sendable {
   case reply(Double) // 毫秒
   case lost
-  /// 系统不让发：多半是没有“本地网络”权限
+  /// 系统明确拒绝
   case blocked
+  /// 发不出去：没有“本地网络”权限时是这样，切换网络的一瞬间也会这样，单独一次分不清
+  case unreachable
   case noRouter
 }
 
@@ -47,7 +49,13 @@ enum RouterPing {
     let sent = withUnsafePointer(to: &to) {
       $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sendto(fd, packet, packet.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
     }
-    guard sent == packet.count else { return [EHOSTUNREACH, EPERM, EACCES].contains(errno) ? .blocked : .lost }
+    guard sent == packet.count else { 
+      switch errno {
+      case EPERM, EACCES: return .blocked
+      case EHOSTUNREACH: return .unreachable
+      default: return .lost
+      }
+    }
 
     var buffer = [UInt8](repeating: 0, count: 256)
     while true {

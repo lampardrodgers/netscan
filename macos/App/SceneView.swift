@@ -83,7 +83,6 @@ final class SceneController: NSObject {
   private let options: ViewOptions
   private var isListening = false // 页面已经能收数据
   private var isLoaded = false // 三维场景已经建好
-  private var lastOptions = ""
 
   init(store: ScanStore, options: ViewOptions) {
     self.store = store

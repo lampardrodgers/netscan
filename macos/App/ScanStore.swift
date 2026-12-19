@@ -37,6 +37,7 @@ final class ScanStore {
   @ObservationIgnored private var sampleID = 0
   @ObservationIgnored private var generation = 0
   @ObservationIgnored private var isPinging = false
+  @ObservationIgnored private var unreachable = 0 // 连续几次发不出去
   @ObservationIgnored private var scanEnd = Date.distantPast
   @ObservationIgnored private var linkNetwork: String?
 
@@ -95,6 +96,9 @@ final class ScanStore {
   }
 
   private func tick() async {
+    // 窗口完全被挡住或最小化时什么都不做，省电；露出来后一秒内会接着读，并立刻补一次扫描
+    guard state.lastScan == nil || NSApp.occlusionState.contains(.visible) || Self.runsInBackground else { return }
+    expire()
     let source = source, gen = generation
     let reading = await Task.detached(priority: .userInitiated) { source.interface() }.value
     guard gen == generation else { return }
@@ -103,7 +107,6 @@ final class ScanStore {
       if state.me != nil {
         sampleID += 1
         signal.append(Sample(id: sampleID, time: Date(), rssi: state.conn.rssi))
-        if signal.count > 60 { signal.removeFirst() }
       } else {
         signal = []
       }
@@ -111,18 +114,25 @@ final class ScanStore {
     } else {
       error = "找不到 WiFi 网卡"
     }
-    // 窗口完全被挡住或最小化时不扫描，省电；露出来后会立刻补一次
-    let visible = state.lastScan == nil || NSApp.occlusionState.contains(.visible) || Self.runsInBackground
-    if reading?.power == true, !isScanning, visible, Date().timeIntervalSince(lastStart) >= (isDemo ? 3 : Self.interval) { startScan() }
+    if reading?.power == true, !isScanning, Date().timeIntervalSince(lastStart) >= (isDemo ? 3 : Self.interval) { startScan() }
     if linkNetwork != state.meID { resetLink() } // 换了网络，旧的延迟不能混着算
-    if state.me != nil, visible, !isPinging { measureLink() }
+    if state.me != nil, !isPinging { measureLink() }
     onUpdate?()
+  }
+
+  /// 按时间清掉旧读数。窗口藏起来或电脑休眠过，以前的读数就不代表现在了
+  private func expire(_ now: Date = Date()) {
+    signal.removeAll { now.timeIntervalSince($0.time) > 61 }
+    let n = link.count
+    link.removeAll { now.timeIntervalSince($0.time) > 90 } // 除掉扫描时的，够凑 60 次有效读数
+    if link.count != n { health = Analysis.linkHealth(link.map(\.sample), state.networks, rssi: state.conn.rssi) }
   }
 
   private func resetLink() {
     link = []
     health = Analysis.LinkHealth()
     linkBlocked = false
+    unreachable = 0
     linkNetwork = state.meID
   }
 
@@ -140,12 +150,16 @@ final class ScanStore {
       case .reply(let v): ms = v
       case .lost: ms = nil
       case .blocked: linkBlocked = true; return
+      case .unreachable:
+        unreachable += 1
+        if unreachable >= 5 { linkBlocked = true } // 断网的一瞬间也会这样，连续几次才当作没有权限
+        guard !linkBlocked, link.contains(where: { $0.sample.ms != nil }) else { return }
+        ms = nil // 刚才还通着，算这一次没回来
       case .noRouter: return
       }
-      linkBlocked = false
+      if reply != .unreachable { unreachable = 0; linkBlocked = false }
       sampleID += 1
       link.append(LinkPoint(id: sampleID, time: at, sample: LinkSample(ms: ms, scan: duringScan || isScanning || scanEnd > at)))
-      if link.count > 80 { link.removeFirst() } // 除掉扫描时的，够凑 60 次有效读数
       health = Analysis.linkHealth(link.map(\.sample), state.networks, rssi: state.conn.rssi)
     }
   }

@@ -36,6 +36,9 @@ struct ContentView: View {
     }
     .animation(.spring(duration: 0.38, bounce: 0.18), value: selected?.id)
     .animation(.spring(duration: 0.35, bounce: 0.1), value: options.showsSidebar)
+    .onChange(of: store.state.bands) { _, bands in
+      if let b = options.band, !bands.contains(b) { options.band = nil } // 正在看的频段没有了，回到全部频段
+    }
     .toolbar { toolbar }
     .toolbarBackground(.hidden, for: .windowToolbar)
     .navigationTitle("NetScan")
@@ -68,7 +71,7 @@ struct ContentView: View {
     ToolbarItemGroup(placement: .primaryAction) {
       Picker("频段", selection: $options.band) {
         Text("全部频段").tag(Band?.none)
-        ForEach(Band.allCases) { Text($0.name).tag(Band?.some($0)) }
+        ForEach(store.state.bands) { Text($0.name).tag(Band?.some($0)) }
       }
       .fixedSize()
       .help("只看某个频段")
@@ -130,7 +133,7 @@ private struct SceneLegend: View {
     HStack(spacing: 14) {
       key("我的网络", .mine)
       key("抢信道", .interference)
-      ForEach(Band.allCases.filter { b in b != .g6 || store.state.networks.contains { $0.band == .g6 } }) { key($0.name, $0.color) }
+      ForEach(store.state.bands) { key($0.name, $0.color) }
       Text(options.mode.hint).foregroundStyle(.secondary).lineLimit(1)
     }
     .font(.callout)

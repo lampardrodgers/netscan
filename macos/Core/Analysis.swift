@@ -80,7 +80,7 @@ enum Analysis {
       nets[i].overlap = role == .interfering ? overlap : 0
       nets[i].onPrimary = primary >= 0.5
       nets[i].weight = max(nets[i].overlap, primary)
-      nets[i].how = role != .interfering ? nil : a.band == .g24 && a.ch != me?.ch ? .noise : primary >= 0.5 ? .wait : .part
+      nets[i].how = role != .interfering ? nil : primary == 0 ? .part : a.band == .g24 && a.ch != me?.ch ? .noise : primary >= 0.5 ? .wait : .part
       // 信号 × 压住的比例；路由器报了占用率的，再按忙闲加减
       nets[i].score = role != .interfering ? 0 : norm(a.rssi) * nets[i].weight * (a.util.map { 0.6 + 0.008 * Double($0) } ?? 1)
       nets[i].shadow = role == .sibling && !a.named && a.band == me?.band && a.ch == me?.ch
@@ -157,7 +157,9 @@ enum Analysis {
     guard let me else { return [] }
     var cands: [Block] = []
     if me.band == .g24 {
-      cands = [1, 6, 11].map { Block(label: "\($0)", freq: Band.g24.frequency($0), width: 20, dfs: false) }
+      // 40 MHz 时要连副信道一起算。1 只能向上、11 只能向下，6 沿用我现在的方向
+      let w = me.width >= 40 ? 40 : 20, side = (me.freq - Band.g24.frequency(me.ch)).signum()
+      cands = [1, 6, 11].map { Block(label: "\($0)", freq: centerFrequency(.g24, ch: $0, width: w, sec40: $0 == 6 && side != 0 ? side : nil), width: w, dfs: false) }
     } else {
       let five = me.band == .g5, n = max(1, me.width / 20), mid = 100...144
       let chs = five

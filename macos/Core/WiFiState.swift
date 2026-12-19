@@ -20,6 +20,8 @@ struct WiFiState: Sendable {
   private static let staleAfter: TimeInterval = 30
   private static let meKey = "__me__"
 
+  /// 附近有哪些频段的网络；2.4 和 5 GHz 总是列出来，6 GHz 真有才列（中国大陆没有）
+  var bands: [Band] { Band.allCases.filter { b in b != .g6 || networks.contains { $0.band == .g6 } } }
   var me: Network? { networks.first { $0.id == meID } }
   /// 影响可能最大的排在前面
   var interfering: [Network] { Analysis.rivals(networks) }
