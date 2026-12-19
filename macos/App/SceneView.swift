@@ -39,7 +39,15 @@ final class ViewOptions {
     }
   }
 
-  var mode = Mode.strength { didSet { if mode != .radar { showsAir = false } } }
+  var mode = Mode.strength {
+    didSet {
+      if mode != .radar { showsAir = false }
+      if mode != .list { search = "" }
+    }
+  }
+  /// 列表页的搜索词
+  var search = ""
+  var showsHelp = false
   /// 帮助菜单里的干扰演示：在星图里模拟同信道的网络怎么轮流占用
   private(set) var showsAir = false
   var band: Band?

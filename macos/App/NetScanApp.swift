@@ -42,6 +42,7 @@ struct NetScanApp: App {
         Divider()
       }
       CommandGroup(replacing: .help) {
+        Button("NetScan 帮助") { options.showsHelp = true }
         Button(options.showsAir ? "停止干扰演示" : "演示干扰原理（模拟）") { options.setAir(!options.showsAir, me: store.state.me) }
       }
     }

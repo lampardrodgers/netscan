@@ -62,6 +62,9 @@ struct ContentView: View {
         .pickerStyle(.segmented)
         .fixedSize()
     }
+    if options.mode == .list {
+      ToolbarItem(placement: .primaryAction) { SearchField(text: $options.search).frame(width: 130) } // 再宽的话，窗口最窄时会把中间的页面切换挤歪
+    }
     ToolbarItemGroup(placement: .primaryAction) {
       Picker("频段", selection: $options.band) {
         Text("全部频段").tag(Band?.none)
@@ -78,6 +81,42 @@ struct ContentView: View {
         Button("重置视角", systemImage: "arrow.counterclockwise") { scene.resetCamera() }.disabled(options.mode == .list)
       }
       .help("标签、排列和视角")
+      Button("帮助", systemImage: "questionmark.circle") { options.showsHelp.toggle() }
+        .help("帮助")
+        .popover(isPresented: $options.showsHelp, arrowEdge: .bottom) { HelpView() }
+    }
+  }
+}
+
+/// 帮助：说明哪些数据是真实的，并能打开干扰演示
+private struct HelpView: View {
+  @Environment(ScanStore.self) private var store
+  @Environment(ViewOptions.self) private var options
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      Text("哪些数据是真实的").font(.headline)
+      Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 8) {
+        row("实测", "网络、信号强度、到路由器的延迟")
+        row("推算", "谁可能在影响你、各信道有多挤")
+        row("模拟", "下面的干扰演示：同信道的网络怎么排队、撞车")
+      }
+      Button {
+        options.showsHelp = false
+        options.setAir(!options.showsAir, me: store.state.me)
+      } label: {
+        Text(options.showsAir ? "停止演示" : "演示干扰原理（模拟）").frame(maxWidth: .infinity)
+      }
+      .controlSize(.large)
+    }
+    .padding(18)
+    .frame(width: 340)
+  }
+
+  private func row(_ kind: String, _ text: String) -> some View {
+    GridRow {
+      Text(kind).fontWeight(.semibold)
+      Text(text).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
     }
   }
 }

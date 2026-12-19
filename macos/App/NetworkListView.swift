@@ -4,7 +4,6 @@ struct NetworkListView: View {
   @Environment(ScanStore.self) private var store
   @Environment(ViewOptions.self) private var options
   @State private var sort = [KeyPathComparator(\Network.rssi, order: .reverse)]
-  @State private var search = ""
 
   var body: some View {
     @Bindable var options = options
@@ -45,15 +44,14 @@ struct NetworkListView: View {
       }
       .scrollContentBackground(.hidden)
       .alternatingRowBackgrounds(.disabled)
-      .overlay { if rows.isEmpty && !search.isEmpty { ContentUnavailableView.search(text: search) } }
+      .overlay { if rows.isEmpty && !options.search.isEmpty { ContentUnavailableView.search(text: options.search) } }
     }
     .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
     .glassCard(cornerRadius: 20)
-    .searchable(text: $search, prompt: "搜索网络")
   }
 
   private var rows: [Network] {
-    let q = search.trimmingCharacters(in: .whitespaces)
+    let q = options.search.trimmingCharacters(in: .whitespaces)
     return store.state.networks
       .filter { n in options.shows(n) && (q.isEmpty || n.ssid.localizedCaseInsensitiveContains(q) || n.bssid.localizedCaseInsensitiveContains(q) || "\(n.ch)" == q) }
       .sorted(using: sort)
@@ -84,6 +82,36 @@ struct NetworkListView: View {
     .padding(.horizontal, 14)
     .padding(.vertical, 10)
     .glassTile()
+  }
+}
+
+/// 工具栏里的搜索框。不用 .searchable：它固定占最右边，会把其他按钮挤走，和别的页面对不齐
+struct SearchField: NSViewRepresentable {
+  @Binding var text: String
+
+  func makeNSView(context: Context) -> NSSearchField {
+    let f = Field()
+    f.placeholderString = "搜索网络"
+    f.delegate = context.coordinator
+    return f
+  }
+  func updateNSView(_ f: NSSearchField, context: Context) {
+    context.coordinator.text = $text
+    if f.stringValue != text { f.stringValue = text }
+  }
+  func makeCoordinator() -> Coordinator { Coordinator(text: $text) }
+
+  final class Coordinator: NSObject, NSSearchFieldDelegate {
+    var text: Binding<String>
+    init(text: Binding<String>) { self.text = text }
+    func controlTextDidChange(_ n: Notification) { if let f = n.object as? NSSearchField { text.wrappedValue = f.stringValue } }
+  }
+
+  private final class Field: NSSearchField {
+    override func performKeyEquivalent(with e: NSEvent) -> Bool { // ⌘F 直接开始搜索
+      guard e.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command, e.charactersIgnoringModifiers == "f" else { return super.performKeyEquivalent(with: e) }
+      return window?.makeFirstResponder(self) ?? false
+    }
   }
 }
 
