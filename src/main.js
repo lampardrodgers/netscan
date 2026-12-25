@@ -247,9 +247,15 @@ const MODES = {
   list: { view: 'spectrum', hint: '' },
 };
 const LABEL_MODES = { auto: '标签·自动', mine: '标签·仅我', none: '标签·隐藏' }; // 自动：要紧的带名字；仅我：只留当前连接；隐藏：全收起。收起的点一下网络就显示
-let savedLabels = 'auto';
-try { savedLabels = localStorage.getItem('netscan.labels') || 'auto'; } catch { /* 无痕模式下读不了，用默认 */ }
-const state = { mode: 'strength', band: 'all', rows: 1, labels: LABEL_MODES[savedLabels] ? savedLabels : 'auto', onlyInt: false, air: false, sel: null, hover: null, sort: { k: 'rssi', asc: false } };
+// 频谱的三种画法。柔光、炫光：重叠处颜色相加，越挤越亮，差别在光晕；线条：普通半透明，挤再多也不发白，每层轮廓都看得到
+const LOOKS = {
+  soft: { title: '画法·柔光', bloom: 0.1 },
+  glow: { title: '画法·炫光', bloom: 0.42 },
+  line: { title: '画法·线条', bloom: 0.14, flat: true, fill: 0.35, line: 1.5 },
+};
+let savedLabels = 'auto', savedLook = 'soft';
+try { savedLabels = localStorage.getItem('netscan.labels') || 'auto'; savedLook = localStorage.getItem('netscan.look') || 'soft'; } catch { /* 无痕模式下读不了，用默认 */ }
+const state = { mode: 'strength', band: 'all', rows: 1, labels: LABEL_MODES[savedLabels] ? savedLabels : 'auto', look: LOOKS[savedLook] ? savedLook : 'soft', onlyInt: false, air: false, sel: null, hover: null, sort: { k: 'rssi', asc: false } };
 const vis = (a) => !a.shadow && SHOWN.includes(a.band) && (state.band === 'all' || a.band === state.band) && (!state.onlyInt || a.role === 'mine' || a.role === 'int');
 const v3 = new THREE.Vector3(), p0 = new THREE.Vector3(), p1 = new THREE.Vector3(), p2 = new THREE.Vector3();
 let time = 0;
@@ -797,17 +803,17 @@ spectrum.add = (a) => {
   const xc = xOf(a.band, a.f);
   const halfW = ((a.w / 2) / (BANDS[a.band].f1 - BANDS[a.band].f0)) * BW[a.band];
   const nv = (K + 1) * T;
-  const pos = new Float32Array(nv * 3), fade = new Float32Array(nv * 3);
+  const pos = new Float32Array(nv * 3), fade = new Float32Array(nv * 4).fill(1); // 越往后越透明
   for (let i = 0; i < T; i++) {
     const f = Math.pow(i / (T - 1), 1.6) * 0.92 + 0.08;
     for (let k = 0; k <= K; k++) {
-      const p = (i * (K + 1) + k) * 3;
+      const n = i * (K + 1) + k, p = n * 3;
       pos[p] = xc + (k / K * 2 - 1) * halfW;
       pos[p + 2] = zOf(i);
-      fade[p] = fade[p + 1] = fade[p + 2] = f;
+      fade[n * 4 + 3] = f;
     }
   }
-  const posAttr = new THREE.BufferAttribute(pos, 3), fadeAttr = new THREE.BufferAttribute(fade, 3);
+  const posAttr = new THREE.BufferAttribute(pos, 3), fadeAttr = new THREE.BufferAttribute(fade, 4);
   const tri = [], seg = [], front = [];
   for (let i = 0; i < T - 1; i++) for (let k = 0; k < K; k++) {
     const p = i * (K + 1) + k, q = p + K + 1;
@@ -833,8 +839,21 @@ spectrum.add = (a) => {
   group.add(mesh, lines, edge);
   spectrum.bands[a.band].add(group);
   a.r = { group, mesh, lines, posAttr, xc, baseFill, baseLine };
+  applyLook(a);
   updateRidge(a);
 };
+function applyLook(a) {
+  const look = LOOKS[state.look], mine = a.role === 'mine', r = a.r;
+  r.mesh.material.blending = look.flat ? THREE.NormalBlending : ADD;
+  r.lines.material.blending = look.flat && !mine ? THREE.NormalBlending : ADD; // 线条画法里只有我的网络还发光
+  r.mesh.renderOrder = look.flat ? (mine ? 3 : 1) : 0; // 半透明要分先后：我的画在最上面，不被别人盖住
+  r.lines.renderOrder = look.flat ? (mine ? 4 : 2) : 0;
+}
+function setLook(name) {
+  if (!LOOKS[name] || name === state.look) return;
+  state.look = name;
+  for (const a of src.aps) if (a.r) applyLook(a);
+}
 spectrum.remove = (a) => { if (a.r) { drop(a.r.group); a.r = null; } };
 function updateRidge(a) {
   const pos = a.r.posAttr.array;
@@ -850,14 +869,15 @@ function updateRidge(a) {
   a.r.posAttr.needsUpdate = true;
 }
 spectrum.update = () => {
+  const { fill = 1, line = 1 } = LOOKS[state.look];
   for (const a of src.aps) {
     const r = a.r;
     if (!r) continue;
     if (spectrum.dirty) updateRidge(a);
     r.group.visible = vis(a);
     const k = state.sel ? (a === state.sel ? 1.9 : 0.3) : a === state.hover ? 1.6 : 1;
-    r.mesh.material.opacity = Math.min(0.75, r.baseFill * k);
-    r.lines.material.opacity = Math.min(1, r.baseLine * k);
+    r.mesh.material.opacity = Math.min(0.75, r.baseFill * fill * k);
+    r.lines.material.opacity = Math.min(1, r.baseLine * line * k);
   }
   spectrum.dirty = false;
 };
@@ -1070,6 +1090,7 @@ if (!HAS6) { $('#key6').hidden = true; document.querySelector('#filters [data-ba
 $('#modes').addEventListener('click', (e) => { const m = e.target.dataset.mode; if (m && m !== state.mode) setMode(m); });
 $('#lblBtn').textContent = LABEL_MODES[state.labels];
 $('#lblBtn').classList.toggle('on', state.labels !== 'auto');
+$('#lookBtn').textContent = LOOKS[state.look].title;
 $('#airGo').addEventListener('click', () => { $('#help').hidePopover(); toggleAir(); });
 $('#airClose').addEventListener('click', () => (isNative ? post({ type: 'airOff' }) : toggleAir()));
 $('#filters').addEventListener('click', (e) => {
@@ -1082,6 +1103,12 @@ $('#filters').addEventListener('click', (e) => {
     b.textContent = LABEL_MODES[state.labels];
     b.classList.toggle('on', state.labels !== 'auto');
     try { localStorage.setItem('netscan.labels', state.labels); } catch { /* 存不了就算了 */ }
+  }
+  else if (b.id === 'lookBtn') {
+    const keys = Object.keys(LOOKS);
+    setLook(keys[(keys.indexOf(state.look) + 1) % keys.length]);
+    b.textContent = LOOKS[state.look].title;
+    try { localStorage.setItem('netscan.look', state.look); } catch { /* 存不了就算了 */ }
   }
   else if (b.id === 'rowsBtn') { state.rows = state.rows === 2 ? 1 : 2; b.classList.toggle('on', state.rows === 2); relayout = true; }
   else if (b.dataset.band) {
@@ -1349,7 +1376,7 @@ function updateLabels() {
 // ---------- 逐帧更新 ----------
 const clock = new THREE.Clock();
 const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
-const BLOOM = { strength: 0.26, crowd: 0.12, radar: 0.5, spectrum: 0.42, list: 0.08 };
+const BLOOM = { strength: 0.26, crowd: 0.12, radar: 0.5, list: 0.08 }; // 频谱的光晕看选了哪种画法
 const BLOOM_R = { radar: 0.75 }; // 星图的光晕铺得更开
 let simAcc = 0, hudAcc = 0, tblAcc = 0;
 
@@ -1389,7 +1416,7 @@ function frame() {
     if (view.uniform) view.group.scale.setScalar(s); else view.group.scale.set(1, s * (view.ys || 1), 1);
     if (view.group.visible) view.update(dt);
   }
-  bloom.strength += (BLOOM[state.mode] - bloom.strength) * Math.min(1, dt * 6);
+  bloom.strength += ((BLOOM[state.mode] ?? LOOKS[state.look].bloom) - bloom.strength) * Math.min(1, dt * 6);
   bloom.radius += ((BLOOM_R[state.mode] || 0.5) - bloom.radius) * Math.min(1, dt * 6);
 
   const sel = state.sel;
@@ -1428,6 +1455,7 @@ if (isNative) {
     const moved = SIDES.some((k) => o.inset[k] !== inset[k]);
     Object.assign(inset, o.inset);
     Object.assign(state, { band: o.band, rows: o.rows, onlyInt: o.onlyInt, labels: o.labels });
+    setLook(o.look);
     const a = src.aps.find((x) => x.id === o.sel) || null;
     if (a !== state.sel) select(a, true);
     const turned = o.air !== state.air;

@@ -80,10 +80,13 @@ struct ContentView: View {
       Menu("显示选项", systemImage: "slider.horizontal.3") {
         Picker("网络名标签", selection: $options.labels) { ForEach(ViewOptions.Labels.allCases) { Text($0.title).tag($0) } }
           .pickerStyle(.inline)
+        Picker("频谱画法", selection: $options.look) { ForEach(ViewOptions.Look.allCases) { Text($0.title).tag($0) } }
+          .pickerStyle(.inline)
+          .disabled(options.mode != .spectrum)
         Toggle("各频段排成两排", isOn: $options.twoRows).disabled(!options.mode.hasRows)
         Button("重置视角", systemImage: "arrow.counterclockwise") { scene.resetCamera() }.disabled(options.mode == .list)
       }
-      .help("标签、排列和视角")
+      .help("标签、频谱画法、排列和视角")
       Button("帮助", systemImage: "questionmark.circle") { options.showsHelp.toggle() }
         .help("帮助")
         .popover(isPresented: $options.showsHelp, arrowEdge: .bottom) { HelpView() }

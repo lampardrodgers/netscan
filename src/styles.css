@@ -227,8 +227,8 @@ body.has-sel #right { display: none; }
 table.nosta th[data-k="sta"], table.nosta td.sta { display: none; }
 #filters button { flex: none; white-space: nowrap; }
 #filters #lblBtn.on { background: rgba(152, 152, 157, .5); }
-#rowsBtn { display: none; }
-body.mode-crowd #rowsBtn, body.mode-spectrum #rowsBtn { display: block; }
+#rowsBtn, #lookBtn { display: none; }
+body.mode-crowd #rowsBtn, body.mode-spectrum #rowsBtn, body.mode-spectrum #lookBtn { display: block; }
 #filters #rowsBtn.on { background: rgba(152, 152, 157, .5); }
 @media (max-width: 860px) {
   #left { display: none; }

@@ -39,6 +39,19 @@ final class ViewOptions {
     }
   }
 
+  /// 频谱的画法，对应 main.js 里的 LOOKS
+  enum Look: String, CaseIterable, Identifiable {
+    case soft, glow, line
+    var id: String { rawValue }
+    var title: String {
+      switch self {
+      case .soft: "柔光"
+      case .glow: "炫光"
+      case .line: "线条"
+      }
+    }
+  }
+
   var mode = Mode.strength {
     didSet {
       if mode != .radar { showsAir = false }
@@ -55,6 +68,9 @@ final class ViewOptions {
   var twoRows = false
   var labels = Labels(rawValue: UserDefaults.standard.string(forKey: "labels") ?? "") ?? .auto {
     didSet { UserDefaults.standard.set(labels.rawValue, forKey: "labels") }
+  }
+  var look = Look(rawValue: UserDefaults.standard.string(forKey: "look") ?? "") ?? .soft {
+    didSet { UserDefaults.standard.set(look.rawValue, forKey: "look") }
   }
   var selection: Network.ID?
   var showsSidebar = UserDefaults.standard.object(forKey: "showsSidebar") as? Bool ?? true {
@@ -132,20 +148,20 @@ final class SceneController: NSObject {
   }
 
   private struct Inset: Encodable { let l, t, b: Double }
-  private struct Options: Encodable { let inset: Inset; let mode, band, labels: String; let onlyInt, paused, air: Bool; let airBottom: Double; let rows: Int; let sel: String? }
+  private struct Options: Encodable { let inset: Inset; let mode, band, labels, look: String; let onlyInt, paused, air: Bool; let airBottom: Double; let rows: Int; let sel: String? }
 
   private func pushOptions() {
     guard isLoaded else { return }
     let o = options, list = o.mode == .list
     let bottom = o.selection != nil ? 172.0 : o.mode == .radar ? 96 : 58
     let inset = Inset(l: o.showsSidebar ? ContentView.sidebarWidth + ContentView.gap : 0, t: 52, b: o.showsAir ? bottom + 84 : bottom) // 被玻璃面板挡住的边
-    let value = Options(inset: inset, mode: list ? "" : o.mode.rawValue, band: o.band?.rawValue ?? "all", labels: o.labels.rawValue, onlyInt: o.onlyInterfering, paused: list, air: o.showsAir, airBottom: o.selection != nil ? 184 : 62, rows: o.twoRows ? 2 : 1, sel: o.selection)
+    let value = Options(inset: inset, mode: list ? "" : o.mode.rawValue, band: o.band?.rawValue ?? "all", labels: o.labels.rawValue, look: o.look.rawValue, onlyInt: o.onlyInterfering, paused: list, air: o.showsAir, airBottom: o.selection != nil ? 184 : 62, rows: o.twoRows ? 2 : 1, sel: o.selection)
     run("window.netscanView.set", value)
   }
 
   private func observeOptions() {
     withObservationTracking {
-      _ = (options.mode, options.band, options.labels, options.onlyInterfering, options.twoRows, options.selection, options.showsSidebar, options.showsAir)
+      _ = (options.mode, options.band, options.labels, options.look, options.onlyInterfering, options.twoRows, options.selection, options.showsSidebar, options.showsAir)
     } onChange: { [weak self] in
       Task { @MainActor in
         self?.pushOptions()
